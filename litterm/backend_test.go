@@ -128,6 +128,94 @@ type fakeProcess struct {
 	closes    atomic.Int32
 }
 
+type earlyCleanupProcess struct {
+	*fakeProcess
+	missingStdin  bool
+	missingStdout bool
+	waits         atomic.Int32
+}
+
+func newEarlyCleanupProcess(missingStdin, missingStdout bool) *earlyCleanupProcess {
+	return &earlyCleanupProcess{
+		fakeProcess:   newFakeProcess(),
+		missingStdin:  missingStdin,
+		missingStdout: missingStdout,
+	}
+}
+
+func (process *earlyCleanupProcess) Stdin() io.WriteCloser {
+	if process.missingStdin {
+		return nil
+	}
+	return process.fakeProcess.Stdin()
+}
+
+func (process *earlyCleanupProcess) Stdout() io.ReadCloser {
+	if process.missingStdout {
+		return nil
+	}
+	return process.fakeProcess.Stdout()
+}
+
+func (process *earlyCleanupProcess) Wait() error {
+	process.waits.Add(1)
+	return process.fakeProcess.Wait()
+}
+
+type cancelAfterStartRunner struct {
+	*fakeRunner
+	cancel context.CancelFunc
+}
+
+func (runner *cancelAfterStartRunner) Start(ctx context.Context, invocation litterm.Invocation) (litterm.Process, error) {
+	process, err := runner.fakeRunner.Start(ctx, invocation)
+	runner.cancel()
+	return process, err
+}
+
+type closeWaitInterlockProcess struct {
+	waitCalled  chan struct{}
+	closeCalled chan struct{}
+	forceClose  chan struct{}
+	waitOnce    sync.Once
+	closeOnce   sync.Once
+	waits       atomic.Int32
+	closes      atomic.Int32
+}
+
+func newCloseWaitInterlockProcess() *closeWaitInterlockProcess {
+	return &closeWaitInterlockProcess{
+		waitCalled:  make(chan struct{}),
+		closeCalled: make(chan struct{}),
+		forceClose:  make(chan struct{}),
+	}
+}
+
+func (*closeWaitInterlockProcess) Stdin() io.WriteCloser {
+	return nil
+}
+
+func (*closeWaitInterlockProcess) Stdout() io.ReadCloser {
+	return io.NopCloser(strings.NewReader(""))
+}
+
+func (process *closeWaitInterlockProcess) Wait() error {
+	process.waits.Add(1)
+	process.waitOnce.Do(func() { close(process.waitCalled) })
+	<-process.closeCalled
+	return nil
+}
+
+func (process *closeWaitInterlockProcess) Close() error {
+	process.closes.Add(1)
+	process.closeOnce.Do(func() { close(process.closeCalled) })
+	select {
+	case <-process.waitCalled:
+	case <-process.forceClose:
+	}
+	return nil
+}
+
 func newFakeProcess() *fakeProcess {
 	stdinReader, stdinWriter := io.Pipe()
 	stdoutReader, stdoutWriter := io.Pipe()
@@ -711,6 +799,75 @@ func TestAttachUsesExactFlagsAndTransparentlyBridgesStreams(t *testing.T) {
 		t.Fatalf("resize calls = %#v", gotSizes)
 	}
 	finishAttachmentSession(t, runner, clock, attachment)
+}
+
+func TestAttachReapsStartedProcessDuringEarlyCleanup(t *testing.T) {
+	tests := []struct {
+		name          string
+		missingStdin  bool
+		missingStdout bool
+		cancel        bool
+		wantErr       error
+	}{
+		{name: "missing stdin", missingStdin: true, wantErr: terminal.ErrInvalidSpec},
+		{name: "missing stdout", missingStdout: true, wantErr: terminal.ErrInvalidSpec},
+		{name: "canceled after start", cancel: true, wantErr: context.Canceled},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			process := newEarlyCleanupProcess(test.missingStdin, test.missingStdout)
+			record := mustRegistry(t, registryRecord{Name: "early-cleanup", PID: 12, Epoch: 1, CWD: "/", Command: "/bin/sh"})
+			baseRunner := &fakeRunner{runDefault: runResponse{output: record}, processes: []litterm.Process{process}}
+			var runner litterm.Runner = baseRunner
+			ctx := context.Background()
+			if test.cancel {
+				cancelCtx, cancel := context.WithCancel(ctx)
+				ctx = cancelCtx
+				runner = &cancelAfterStartRunner{fakeRunner: baseRunner, cancel: cancel}
+			}
+			backend := newBackend(t, runner, nil)
+			if _, err := backend.Attach(ctx, "early-cleanup", false); !errors.Is(err, test.wantErr) {
+				t.Fatalf("Attach error = %v, want %v", err, test.wantErr)
+			}
+			if got := process.waits.Load(); got != 1 {
+				t.Fatalf("Process.Wait calls = %d, want 1", got)
+			}
+			if got := process.closes.Load(); got != 1 {
+				t.Fatalf("Process.Close calls = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestAttachEarlyCleanupStartsWaitBeforeBlockingClose(t *testing.T) {
+	process := newCloseWaitInterlockProcess()
+	var forceOnce sync.Once
+	forceClose := func() { forceOnce.Do(func() { close(process.forceClose) }) }
+	defer forceClose()
+	record := mustRegistry(t, registryRecord{Name: "cleanup-order", PID: 12, Epoch: 1, CWD: "/", Command: "/bin/sh"})
+	runner := &fakeRunner{runDefault: runResponse{output: record}, processes: []litterm.Process{process}}
+	backend := newBackend(t, runner, nil)
+	result := make(chan error, 1)
+	go func() {
+		_, err := backend.Attach(context.Background(), "cleanup-order", false)
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if !errors.Is(err, terminal.ErrInvalidSpec) {
+			t.Fatalf("Attach error = %v, want ErrInvalidSpec", err)
+		}
+	case <-time.After(100 * time.Millisecond):
+		forceClose()
+		<-result
+		t.Fatal("early cleanup blocked in Close before starting Wait")
+	}
+	if got := process.waits.Load(); got != 1 {
+		t.Fatalf("Process.Wait calls = %d, want 1", got)
+	}
+	if got := process.closes.Load(); got != 1 {
+		t.Fatalf("Process.Close calls = %d, want 1", got)
+	}
 }
 
 func TestCompletedAttachmentOperationsDoNotConsumeDoneExit(t *testing.T) {
