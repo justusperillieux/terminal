@@ -2,18 +2,20 @@ package terminal
 
 import (
 	"maps"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const maximumTerminalDimension = 4096
 
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
-// SessionID identifies one terminal session within a backend.
+// SessionID identifies one terminal session within a backend. Valid IDs contain
+// 1–128 ASCII letters, digits, dots, underscores, or hyphens and must begin
+// with a letter or digit.
 type SessionID string
 
 // Validate verifies that the ID is safe to pass through supported backend
@@ -37,6 +39,7 @@ const (
 )
 
 // Size describes a terminal's character-cell and optional pixel dimensions.
+// Rows and Columns must each be in the inclusive range 1–4096.
 type Size struct {
 	Rows        uint16 `json:"rows"`
 	Columns     uint16 `json:"columns"`
@@ -75,19 +78,19 @@ func (spec Spec) Validate() error {
 	if invalidText(spec.Owner) || invalidText(spec.Backend) {
 		return ErrInvalidSpec
 	}
-	if !filepath.IsAbs(spec.Command) || strings.ContainsRune(spec.Command, '\x00') {
+	if !validPersistedText(spec.Command) || !isPortableAbsolutePath(spec.Command) {
 		return ErrInvalidSpec
 	}
-	if !filepath.IsAbs(spec.Directory) || strings.ContainsRune(spec.Directory, '\x00') {
+	if !validPersistedText(spec.Directory) || !isPortableAbsolutePath(spec.Directory) {
 		return ErrInvalidSpec
 	}
 	for _, argument := range spec.Args {
-		if strings.ContainsRune(argument, '\x00') {
+		if !validPersistedText(argument) {
 			return ErrInvalidSpec
 		}
 	}
 	for name, value := range spec.Env {
-		if invalidText(name) || strings.ContainsRune(name, '=') || strings.ContainsRune(value, '\x00') {
+		if invalidText(name) || strings.ContainsRune(name, '=') || !validPersistedText(value) {
 			return ErrInvalidSpec
 		}
 	}
@@ -138,5 +141,32 @@ func (session Session) Clone() Session {
 }
 
 func invalidText(value string) bool {
-	return value == "" || strings.ContainsRune(value, '\x00')
+	return value == "" || !validPersistedText(value)
+}
+
+func validPersistedText(value string) bool {
+	return utf8.ValidString(value) && !strings.ContainsRune(value, '\x00')
+}
+
+func isPortableAbsolutePath(value string) bool {
+	if strings.HasPrefix(value, "/") {
+		return true
+	}
+	if len(value) >= 3 && isASCIIAlpha(value[0]) && value[1] == ':' && isPathSeparator(value[2]) {
+		return true
+	}
+	normalized := strings.ReplaceAll(value, `\`, "/")
+	if !strings.HasPrefix(normalized, "//") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(normalized, "//"), "/")
+	return len(parts) >= 2 && parts[0] != "" && parts[1] != ""
+}
+
+func isASCIIAlpha(value byte) bool {
+	return value >= 'A' && value <= 'Z' || value >= 'a' && value <= 'z'
+}
+
+func isPathSeparator(value byte) bool {
+	return value == '/' || value == '\\'
 }
