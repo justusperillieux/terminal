@@ -339,9 +339,12 @@ func runConcurrentCAS(memory *Memory, session terminal.Session, expectedVersion 
 	start := make(chan struct{})
 	results := make(chan casResult, workers)
 	var ready sync.WaitGroup
+	var done sync.WaitGroup
 	ready.Add(workers)
+	done.Add(workers)
 	for range workers {
 		go func() {
+			defer done.Done()
 			ready.Done()
 			<-start
 			stored, err := memory.CompareAndSwap(context.Background(), session, expectedVersion)
@@ -355,6 +358,7 @@ func runConcurrentCAS(memory *Memory, session terminal.Session, expectedVersion 
 	for range workers {
 		collected = append(collected, <-results)
 	}
+	done.Wait()
 	return collected
 }
 
