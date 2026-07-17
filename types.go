@@ -38,6 +38,16 @@ const (
 	StateFailed   State = "failed"
 )
 
+// Validate verifies that the state is part of the stable terminal lifecycle.
+func (state State) Validate() error {
+	switch state {
+	case StateStarting, StateRunning, StateDetached, StateExited, StateFailed:
+		return nil
+	default:
+		return ErrInvalidSpec
+	}
+}
+
 // Size describes a terminal's character-cell and optional pixel dimensions.
 // Rows and Columns must each be in the inclusive range 1–4096.
 type Size struct {
@@ -113,6 +123,18 @@ type Exit struct {
 	Err    string    `json:"error,omitempty"`
 }
 
+// Validate verifies that the optional durable outcome text can be encoded
+// without normalization or truncation at JSON and storage boundaries.
+func (exit Exit) Validate() error {
+	if exit.Signal != "" && !validPersistedText(exit.Signal) {
+		return ErrInvalidSpec
+	}
+	if exit.Err != "" && !validPersistedText(exit.Err) {
+		return ErrInvalidSpec
+	}
+	return nil
+}
+
 // Session is the durable lifecycle record for a terminal session.
 type Session struct {
 	ID          SessionID `json:"id"`
@@ -127,6 +149,33 @@ type Session struct {
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	Exit        *Exit     `json:"exit,omitempty"`
+}
+
+// Validate verifies the complete durable record. The duplicated identity
+// fields must agree with Spec so adapters cannot persist two identities for
+// one session.
+func (session Session) Validate() error {
+	if err := session.ID.Validate(); err != nil {
+		return ErrInvalidSpec
+	}
+	if err := session.Spec.Validate(); err != nil {
+		return err
+	}
+	if session.ID != session.Spec.ID || session.Owner != session.Spec.Owner || session.Backend != session.Spec.Backend {
+		return ErrInvalidSpec
+	}
+	if session.Locator != "" && !validPersistedText(session.Locator) {
+		return ErrInvalidSpec
+	}
+	if err := session.State.Validate(); err != nil {
+		return ErrInvalidSpec
+	}
+	if session.Exit != nil {
+		if err := session.Exit.Validate(); err != nil {
+			return ErrInvalidSpec
+		}
+	}
+	return nil
 }
 
 // Clone returns a session with independently owned spec collections and exit
