@@ -1,0 +1,233 @@
+package terminal_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	terminal "github.com/justusschock/go-terminal"
+	"github.com/justusschock/go-terminal/litterm"
+)
+
+const liTtermHelperEnvironment = "GO_TERMINAL_LITTERM_HELPER"
+
+func TestDependencyBoundary(t *testing.T) {
+	command := exec.Command("go", "list", "-deps", "./...")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list -deps ./...: %v\n%s", err, output)
+	}
+
+	dependencies := string(output)
+	for _, forbidden := range []string{"/grid", "go-auth", "go-cache", "go-resources"} {
+		if strings.Contains(dependencies, forbidden) {
+			t.Errorf("dependency graph contains forbidden boundary %q", forbidden)
+		}
+	}
+}
+
+func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
+	contents, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme := string(contents)
+	for _, required := range []string{
+		"go get github.com/justusschock/go-terminal@v0.2.0",
+		"package main",
+		"pty.New(nil)",
+		"backend.Start(",
+		"backend.Attach(",
+		"backend.Kill(",
+		"go run .",
+	} {
+		if !strings.Contains(readme, required) {
+			t.Errorf("README is missing %q", required)
+		}
+	}
+}
+
+func TestLiTtermReconnectsAcrossBackendInstances(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper is POSIX-only")
+	}
+
+	socketDir := t.TempDir()
+	binary := writeLiTtermHelper(t)
+	first := newLiTtermBackend(t, binary, socketDir)
+	spec := terminal.Spec{
+		ID:        "persistent",
+		Owner:     "conformance",
+		Command:   "/bin/sh",
+		Directory: socketDir,
+		Size:      terminal.Size{Rows: 24, Columns: 80},
+		Backend:   "litterm",
+	}
+	if _, err := first.Start(context.Background(), spec); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	attachment, err := first.Attach(context.Background(), spec.ID, false)
+	if err != nil {
+		t.Fatalf("first Attach: %v", err)
+	}
+	if err := attachment.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+
+	second := newLiTtermBackend(t, binary, socketDir)
+	session, err := second.Inspect(context.Background(), spec.ID)
+	if err != nil {
+		t.Fatalf("Inspect from new backend: %v", err)
+	}
+	if session.ID != spec.ID || session.State != terminal.StateDetached {
+		t.Fatalf("recovered session = %#v", session)
+	}
+	reconnected, err := second.Attach(context.Background(), spec.ID, false)
+	if err != nil {
+		t.Fatalf("reconnect Attach: %v", err)
+	}
+	if err := reconnected.Close(); err != nil {
+		t.Fatalf("reconnect Close: %v", err)
+	}
+	if err := second.Kill(context.Background(), spec.ID); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	if _, err := second.Inspect(context.Background(), spec.ID); !errors.Is(err, terminal.ErrNotFound) {
+		t.Fatalf("Inspect after Kill = %v, want ErrNotFound", err)
+	}
+}
+
+func newLiTtermBackend(t *testing.T, binary, socketDir string) *litterm.Backend {
+	t.Helper()
+	backend, err := litterm.New(litterm.Options{
+		Binary:       binary,
+		SocketDir:    socketDir,
+		PollInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return backend
+}
+
+func writeLiTtermHelper(t *testing.T) string {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "litterm")
+	script := fmt.Sprintf("#!/bin/sh\n%s=1 exec %s -test.run '^TestLiTtermHelperProcess$' -- \"$@\"\n",
+		liTtermHelperEnvironment, shellQuote(executable))
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func TestLiTtermHelperProcess(t *testing.T) {
+	if os.Getenv(liTtermHelperEnvironment) != "1" {
+		return
+	}
+	arguments := os.Args
+	for len(arguments) > 0 && arguments[0] != "--" {
+		arguments = arguments[1:]
+	}
+	if len(arguments) == 0 || runLiTtermHelper(arguments[1:]) != nil {
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+type fakeRegistryEntry struct {
+	Name    string `json:"name"`
+	PID     int64  `json:"pid"`
+	Epoch   int64  `json:"epoch"`
+	CWD     string `json:"cwd"`
+	Command string `json:"command"`
+}
+
+func runLiTtermHelper(arguments []string) error {
+	registryPath := filepath.Join(os.Getenv("LITTERM_SOCKET_DIR"), "registry.json")
+	entries, err := readFakeRegistry(registryPath)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(arguments) == 1 && arguments[0] == "--json":
+		return json.NewEncoder(os.Stdout).Encode(entries)
+	case len(arguments) >= 3 && arguments[0] == "-n":
+		entries = append(entries, fakeRegistryEntry{
+			Name: arguments[1], PID: int64(os.Getpid()), Epoch: time.Now().Unix(),
+			CWD: mustWorkingDirectory(), Command: arguments[2],
+		})
+		return writeFakeRegistry(registryPath, entries)
+	case len(arguments) >= 4 && arguments[0] == "-A" && arguments[1] == "-E":
+		_, err := io.Copy(io.Discard, os.Stdin)
+		return err
+	case len(arguments) == 2 && arguments[0] == "-k":
+		kept := entries[:0]
+		for _, entry := range entries {
+			if entry.Name != arguments[1] {
+				kept = append(kept, entry)
+			}
+		}
+		return writeFakeRegistry(registryPath, kept)
+	default:
+		return fmt.Errorf("unsupported arguments: %q", arguments)
+	}
+}
+
+func readFakeRegistry(path string) ([]fakeRegistryEntry, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return []fakeRegistryEntry{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var entries []fakeRegistryEntry
+	if err := json.NewDecoder(file).Decode(&entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func writeFakeRegistry(path string, entries []fakeRegistryEntry) error {
+	file, err := os.CreateTemp(filepath.Dir(path), "registry-*")
+	if err != nil {
+		return err
+	}
+	temporary := file.Name()
+	defer os.Remove(temporary)
+	if err := json.NewEncoder(file).Encode(entries); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temporary, path)
+}
+
+func mustWorkingDirectory() string {
+	directory, err := os.Getwd()
+	if err != nil {
+		os.Exit(2)
+	}
+	return directory
+}
