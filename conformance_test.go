@@ -147,8 +147,12 @@ func TestReleaseConfiguration(t *testing.T) {
 	if privateModules == 0 {
 		t.Error("go.mod has no private github.com/justusschock/go-* dependencies")
 	}
-	if _, err := os.Stat("go.work"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("go.work must be absent, stat error = %v", err)
+	trackedWorkspace, err := exec.Command("git", "ls-files", "--", "go.work", "go.work.sum").Output()
+	if err != nil {
+		t.Fatalf("check tracked workspace files: %v", err)
+	}
+	if len(trackedWorkspace) != 0 {
+		t.Errorf("workspace files must not be committed: %s", trackedWorkspace)
 	}
 
 	workflow, err := os.ReadFile(".github/workflows/ci.yml")
@@ -164,6 +168,8 @@ func TestReleaseConfiguration(t *testing.T) {
 		"go mod verify",
 		"go vet ./...",
 		"go test -race -count=1 ./...",
+		"GOOS=windows GOARCH=amd64 go test -exec=true ./... -run '^$'",
+		"pre-commit run --all-files",
 	} {
 		if !strings.Contains(ci, required) {
 			t.Errorf("CI workflow is missing %q", required)
