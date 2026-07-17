@@ -97,6 +97,17 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(directory)
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	absoluteDirectory, err := filepath.Abs(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(absoluteDirectory, root+string(os.PathSeparator)) {
+		t.Fatalf("README example directory %q is inside the module", absoluteDirectory)
+	}
 	if err := os.WriteFile(filepath.Join(directory, "main.go"), []byte(example), 0o600); err != nil {
 		t.Fatal(err)
 	}
