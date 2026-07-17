@@ -1,0 +1,144 @@
+package session_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	lifecyclememory "github.com/justusschock/go-lifecycle/memory"
+	terminal "github.com/justusschock/go-terminal"
+	"github.com/justusschock/go-terminal/session"
+	terminalstore "github.com/justusschock/go-terminal/store"
+)
+
+func TestRecoverMarksMissingRunningSessionFailed(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, backend := startedManager(t, "missing-1")
+	backend.mu.Lock()
+	delete(backend.sessions, "missing-1")
+	backend.mu.Unlock()
+
+	if err := manager.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), "missing-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateFailed || current.Exit == nil || current.Locator != "" || current.PID != 0 {
+		t.Fatalf("recovered session = %#v, want sanitized failure", current)
+	}
+}
+
+func TestRecoverResumesStartingAndStoppingSessions(t *testing.T) {
+	t.Parallel()
+
+	backend := newFakeBackend("fake")
+	sessions := terminalstore.NewMemory()
+	lifecycles := lifecyclememory.NewStore()
+	manager, err := session.NewManager(session.Options{
+		Store:          sessions,
+		LifecycleStore: lifecycles,
+		Backends:       []terminal.Backend{backend},
+		Clock:          fixedClock(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := validSpec("starting-1", "fake")
+	if _, err := sessions.CompareAndSwap(context.Background(), terminal.Session{
+		ID:        spec.ID,
+		Owner:     spec.Owner,
+		Backend:   spec.Backend,
+		Spec:      spec,
+		State:     terminal.StateStarting,
+		CreatedAt: fixedTime(),
+		UpdatedAt: fixedTime(),
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(context.Background(), validSpec("stopping-1", "fake")); err != nil {
+		t.Fatal(err)
+	}
+	stopping, err := sessions.Get(context.Background(), "stopping-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopping.State = terminal.StateStopping
+	if _, err := sessions.CompareAndSwap(context.Background(), stopping, stopping.Version); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	started, err := sessions.Get(context.Background(), "starting-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.State != terminal.StateRunning {
+		t.Fatalf("starting recovery stored %#v", started)
+	}
+	stopped, err := sessions.Get(context.Background(), "stopping-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped.State != terminal.StateExited || stopped.Exit == nil {
+		t.Fatalf("stopping recovery stored %#v", stopped)
+	}
+}
+
+func TestRecoverReconcilesLiveMetadataWithoutChangingDetachedState(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, backend := startedManager(t, "live-1")
+	stored, err := sessions.Get(context.Background(), "live-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.State = terminal.StateDetached
+	stored.AttachEpoch = 7
+	if _, err := sessions.CompareAndSwap(context.Background(), stored, stored.Version); err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	live := backend.sessions["live-1"]
+	live.Locator = "fake:replacement"
+	live.PID = 99
+	backend.sessions["live-1"] = live
+	backend.mu.Unlock()
+
+	if err := manager.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), "live-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateDetached || current.AttachEpoch != 7 || current.Locator != "fake:replacement" || current.PID != 99 {
+		t.Fatalf("live recovery stored %#v", current)
+	}
+}
+
+func TestRecoverHonorsCancellationBeforeMutation(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, _ := startedManager(t, "cancel-1")
+	before, err := sessions.Get(context.Background(), "cancel-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := manager.Recover(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Recover() error = %v, want context cancellation", err)
+	}
+	after, err := sessions.Get(context.Background(), "cancel-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Version != before.Version || after.State != before.State {
+		t.Fatalf("canceled recovery changed session from %#v to %#v", before, after)
+	}
+}
