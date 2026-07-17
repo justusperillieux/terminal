@@ -340,13 +340,14 @@ func (backend *Backend) Kill(ctx context.Context, id terminal.SessionID) error {
 	if err := id.Validate(); err != nil {
 		return terminal.ErrInvalidSpec
 	}
+	initialMonitor, initialGeneration := backend.monitorSnapshot(id)
 	entries, err := backend.listEntries(ctx)
 	if err != nil {
 		return err
 	}
 	entry, exists := findEntry(entries, id)
 	if !exists {
-		backend.finishMonitor(id, backend.externalExit(), nil)
+		backend.finishObserved(id, backend.externalExit(), initialMonitor, initialGeneration)
 		return nil
 	}
 	spec := backend.specForEntry(entry)
@@ -358,12 +359,13 @@ func (backend *Backend) Kill(ctx context.Context, id terminal.SessionID) error {
 	if int64(len(output)) > registryOutputLimit {
 		runErr = errOutputLimit
 	}
+	confirmationMonitor, confirmationGeneration := backend.monitorSnapshot(id)
 	confirmed, confirmErr := backend.listEntries(ctx)
 	if confirmErr != nil {
 		return confirmErr
 	}
 	if _, stillPresent := findEntry(confirmed, id); !stillPresent {
-		backend.finishMonitor(id, backend.killedExit(), nil)
+		backend.finishObserved(id, backend.killedExit(), confirmationMonitor, confirmationGeneration)
 		return nil
 	}
 	if runErr != nil {
@@ -552,6 +554,16 @@ func (backend *Backend) monitorGeneration(id terminal.SessionID, expected *regis
 	return monitor.generation, true
 }
 
+func (backend *Backend) monitorSnapshot(id terminal.SessionID) (*registryMonitor, uint64) {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	monitor := backend.monitors[id]
+	if monitor == nil {
+		return nil, 0
+	}
+	return monitor, monitor.generation
+}
+
 func (backend *Backend) finishObserved(
 	id terminal.SessionID,
 	exit terminal.Exit,
@@ -584,26 +596,6 @@ func (backend *Backend) finishObserved(
 		client.complete(exit)
 	}
 	return finished
-}
-
-func (backend *Backend) finishMonitor(id terminal.SessionID, exit terminal.Exit, expected *registryMonitor) {
-	backend.mu.Lock()
-	monitor := backend.monitors[id]
-	if monitor == nil || expected != nil && monitor != expected {
-		backend.mu.Unlock()
-		return
-	}
-	delete(backend.monitors, id)
-	subscribers := make([]*attachment, 0, len(monitor.subscribers))
-	for client := range monitor.subscribers {
-		subscribers = append(subscribers, client)
-	}
-	backend.mu.Unlock()
-	monitor.cancel()
-	for _, client := range subscribers {
-		client.release()
-		client.complete(exit)
-	}
 }
 
 func (backend *Backend) externalExit() terminal.Exit {
