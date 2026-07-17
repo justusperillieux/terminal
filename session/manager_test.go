@@ -580,6 +580,69 @@ func TestAttachmentDeliversExitWithoutWaitingForDurableStore(t *testing.T) {
 	}
 }
 
+func TestAttachmentReportsSuccessfulExitPersistence(t *testing.T) {
+	t.Parallel()
+
+	manager, _, backend := startedManager(t, "exit-persistence-success-1")
+	attachment, err := manager.Attach(context.Background(), "exit-persistence-success-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.exit("exit-persistence-success-1", terminal.Exit{Code: 0, At: fixedTime()})
+	if _, ok := <-attachment.Done(); !ok {
+		t.Fatal("Done() closed without an exit")
+	}
+	if err, ok := <-attachment.ExitPersistenceDone(); !ok || err != nil {
+		t.Fatalf("ExitPersistenceDone() = (%v, %t), want successful result", err, ok)
+	}
+	if _, ok := <-attachment.ExitPersistenceDone(); ok {
+		t.Fatal("ExitPersistenceDone() yielded more than one result")
+	}
+}
+
+func TestAttachmentBoundsAndReportsBlockedExitPersistence(t *testing.T) {
+	t.Parallel()
+
+	backend := newFakeBackend("fake")
+	baseStore := terminalstore.NewMemory()
+	sessions := &blockingExitStore{
+		Store: baseStore, entered: make(chan struct{}), release: make(chan struct{}), completed: make(chan struct{}),
+	}
+	manager, err := session.NewManager(session.Options{
+		Store: sessions, LifecycleStore: lifecyclememory.NewStore(),
+		Backends: []terminal.Backend{backend}, Clock: fixedClock(),
+		ExitPersistenceTimeout: 25 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(context.Background(), validSpec("exit-persistence-timeout-1", "fake")); err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := manager.Attach(context.Background(), "exit-persistence-timeout-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.exit("exit-persistence-timeout-1", terminal.Exit{Code: 7, At: fixedTime()})
+	select {
+	case <-sessions.entered:
+	case <-time.After(time.Second):
+		t.Fatal("exit observer did not reach durable store")
+	}
+	defer close(sessions.release)
+	if _, ok := <-attachment.Done(); !ok {
+		t.Fatal("Done() closed without an exit")
+	}
+	select {
+	case persistErr, ok := <-attachment.ExitPersistenceDone():
+		if !ok || !errors.Is(persistErr, context.DeadlineExceeded) {
+			t.Fatalf("ExitPersistenceDone() = (%v, %t), want DeadlineExceeded", persistErr, ok)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked exit persistence was not bounded")
+	}
+}
+
 func validSpec(id terminal.SessionID, backend string) terminal.Spec {
 	return terminal.Spec{
 		ID:        id,
