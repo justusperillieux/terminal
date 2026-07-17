@@ -412,6 +412,99 @@ func TestListStrictlyValidatesRegistryAndBoundsOutput(t *testing.T) {
 	}
 }
 
+func TestListRequiresExactlyOneCanonicalRegistryField(t *testing.T) {
+	fields := []struct {
+		name      string
+		value     string
+		wrongType string
+	}{
+		{name: "name", value: `"term"`, wrongType: `7`},
+		{name: "pid", value: `1`, wrongType: `"1"`},
+		{name: "epoch", value: `1`, wrongType: `"1"`},
+		{name: "cwd", value: `"/"`, wrongType: `7`},
+		{name: "command", value: `"/bin/sh"`, wrongType: `false`},
+	}
+	object := func(fieldParts []string) []byte {
+		return []byte(`[{` + strings.Join(fieldParts, ",") + `}]`)
+	}
+	canonical := make([]string, len(fields))
+	for index, field := range fields {
+		canonical[index] = `"` + field.name + `":` + field.value
+	}
+	assertInvalid := func(t *testing.T, output []byte) {
+		t.Helper()
+		runner := &fakeRunner{runDefault: runResponse{output: output}}
+		backend := newBackend(t, runner, nil)
+		if _, err := backend.List(context.Background()); !errors.Is(err, terminal.ErrInvalidSpec) {
+			t.Fatalf("List() error = %v, want ErrInvalidSpec", err)
+		}
+	}
+
+	for index, field := range fields {
+		t.Run("missing "+field.name, func(t *testing.T) {
+			parts := append(slices.Clone(canonical[:index]), canonical[index+1:]...)
+			assertInvalid(t, object(parts))
+		})
+		t.Run("duplicate "+field.name, func(t *testing.T) {
+			parts := append(slices.Clone(canonical), canonical[index])
+			assertInvalid(t, object(parts))
+		})
+		t.Run("wrong case "+field.name, func(t *testing.T) {
+			parts := slices.Clone(canonical)
+			parts[index] = `"` + strings.ToUpper(field.name) + `":` + field.value
+			assertInvalid(t, object(parts))
+		})
+		t.Run("null "+field.name, func(t *testing.T) {
+			parts := slices.Clone(canonical)
+			parts[index] = `"` + field.name + `":null`
+			assertInvalid(t, object(parts))
+		})
+		t.Run("wrong type "+field.name, func(t *testing.T) {
+			parts := slices.Clone(canonical)
+			parts[index] = `"` + field.name + `":` + field.wrongType
+			assertInvalid(t, object(parts))
+		})
+	}
+
+	canonicalArray := object(canonical)
+	for name, output := range map[string][]byte{
+		"top-level object": canonicalArray[1 : len(canonicalArray)-1],
+		"null element":     []byte(`[null]`),
+		"scalar element":   []byte(`[1]`),
+		"array element":    []byte(`[[]]`),
+	} {
+		t.Run(name, func(t *testing.T) { assertInvalid(t, output) })
+	}
+}
+
+func TestListRegistryErrorsDoNotExposeRawValues(t *testing.T) {
+	const secret = "registry-secret-value"
+	runner := &fakeRunner{runDefault: runResponse{output: []byte(
+		`[{"name":"../` + secret + `","pid":1,"epoch":1,"cwd":"/","command":"/bin/sh"}]`,
+	)}}
+	backend := newBackend(t, runner, nil)
+	_, err := backend.List(context.Background())
+	if !errors.Is(err, terminal.ErrInvalidSpec) {
+		t.Fatalf("List() error = %v, want ErrInvalidSpec", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("List() error exposed registry value: %v", err)
+	}
+}
+
+func TestListAcceptsRegistryAtOutputLimit(t *testing.T) {
+	output := append([]byte(`[]`), bytes.Repeat([]byte{' '}, commandOutputLimit-2)...)
+	runner := &fakeRunner{runDefault: runResponse{output: output}}
+	backend := newBackend(t, runner, nil)
+	sessions, err := backend.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 0 {
+		t.Fatalf("sessions = %#v", sessions)
+	}
+}
+
 func TestListSortsMapsAndOwnsExternalRegistry(t *testing.T) {
 	output := mustRegistry(t,
 		registryRecord{Name: "zeta", PID: 3, Epoch: 300, CWD: "/z", Command: "/usr/bin/zsh"},
