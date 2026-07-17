@@ -1,54 +1,113 @@
 # go-terminal
 
-Portable PTY, terminal session, persistence, attach, and reconnect abstractions for Go.
+`go-terminal` provides Grid-independent terminal contracts, local PTY process
+control, LiTterm-backed reconnectable sessions, durable session coordination,
+and sanitized lifecycle handoff artifacts.
 
-> **Status:** Initial repository scaffold; the public API has not been implemented yet.
+The module requires Go 1.22 or newer.
 
-Module path: `github.com/justusschock/go-terminal`
+## Installation
 
-## Scope
+```bash
+go get github.com/justusschock/go-terminal@v0.2.0
+```
 
-PTY process control, terminal streams, resize, attach and detach, LiTterm-compatible persistence, reconnect, and lifecycle-aware session handoff.
+The module uses `github.com/justusschock/go-concurrency` and
+`github.com/justusschock/go-lifecycle` at v0.2.0. Consumers need access to
+those private modules through their normal Go module credentials.
 
-This library is private, Grid-independent, and intended for reuse by future Go projects.
+## Local PTY reconnect example
 
-## Target platform dependencies
+This example runs on Linux and macOS. Save it as `main.go` in a module, then
+run it with `go run .`.
 
-Required imports:
+```go
+package main
 
-- [`go-concurrency`](https://github.com/justusschock/go-concurrency)
-- [`go-lifecycle`](https://github.com/justusschock/go-lifecycle)
+import (
+	"context"
+	"fmt"
+	"os"
+	"time"
 
-Optional adapter imports:
+	terminal "github.com/justusschock/go-terminal"
+	"github.com/justusschock/go-terminal/pty"
+)
 
-- [`go-systemd`](https://github.com/justusschock/go-systemd)
-- [`go-log-store`](https://github.com/justusschock/go-log-store)
+func main() {
+	ctx := context.Background()
+	backend := pty.New(nil)
+	spec := terminal.Spec{
+		ID:        "term-1",
+		Owner:     "example",
+		Command:   "/bin/sh",
+		Directory: os.TempDir(),
+		Size:      terminal.Size{Rows: 24, Columns: 80},
+		Backend:   backend.Name(),
+	}
+	if _, err := backend.Start(ctx, spec); err != nil {
+		panic(err)
+	}
+	attachment, err := backend.Attach(ctx, spec.ID, false)
+	if err != nil {
+		panic(err)
+	}
+	done := attachment.Done()
+	if err := attachment.Close(); err != nil {
+		panic(err)
+	}
 
-Optional integrations must remain one-way: concrete adapters import their neutral contracts, never the reverse.
+	sessions, err := backend.List(ctx)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("detached", sessions[0].ID)
 
-## Design constraints
+	reconnected, err := backend.Attach(ctx, sessions[0].ID, false)
+	if err != nil {
+		panic(err)
+	}
+	if err := reconnected.Close(); err != nil {
+		panic(err)
+	}
+	if err := backend.Kill(ctx, spec.ID); err != nil {
+		panic(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		panic("terminal did not exit")
+	}
+}
+```
 
-- Keep public contracts independent of Grid and product-specific resource types.
-- Keep the dependency graph acyclic; imports point toward lower-level mechanisms.
-- Put generic lifecycle transfer in `go-lifecycle/handoff` and finite resource-right transfer in `go-resources/handoff`.
-- Use `go-cache` only for reconstructible, disposable state, never correctness-critical state.
+Closing an attachment detaches only that client. The process continues until
+it exits or the backend kills it, and a later writable attachment can reconnect
+to the same session. LiTterm sessions use the same `terminal.Backend` contract
+and remain discoverable through LiTterm's persistent registry after a client
+process exits.
+
+## Packages
+
+- `terminal` defines portable session, attachment, sizing, and backend contracts.
+- `pty` runs local pseudo-terminal processes on Linux and macOS.
+- `litterm` adapts the LiTterm executable and its persistent JSON registry.
+- `session` coordinates durable lifecycle state and recovery.
+- `transfer` exports and adopts integrity-protected, secret-free handoffs.
+- `store` and `stream` provide neutral persistence and byte-stream helpers.
 
 ## Development
 
-Install and run the repository hooks:
+Run the repository checks with:
 
 ```bash
-pre-commit install
+go mod verify
+go vet ./...
+go test -race ./...
 pre-commit run --all-files
 ```
 
-Once the module implementation exists, run its Go checks with:
-
-```bash
-go test ./...
-```
-
-Local implementation plans live under `docs/` and are intentionally excluded from Git.
+Local implementation plans under `docs/` are intentionally excluded from Git.
 
 ## License
 
