@@ -233,10 +233,7 @@ func TestAttachmentForwardsAndPersistsProcessExit(t *testing.T) {
 	if _, ok := <-attachment.Done(); ok {
 		t.Fatal("Done() yielded more than one exit")
 	}
-	current, err := sessions.Get(context.Background(), "exit-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := waitForState(t, sessions, "exit-1", terminal.StateExited)
 	if current.State != terminal.StateExited || current.Exit == nil || current.Exit.Code != wantExit.Code {
 		t.Fatalf("stored session = %#v, want observed exit", current)
 	}
@@ -276,7 +273,13 @@ func TestAttachmentDeliversExitWithoutWaitingForDurableStore(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("exit observer did not reach durable store")
 	}
-	defer close(sessions.release)
+	defer func() {
+		select {
+		case <-sessions.release:
+		default:
+			close(sessions.release)
+		}
+	}()
 
 	select {
 	case got := <-attachment.Done():
@@ -285,6 +288,12 @@ func TestAttachmentDeliversExitWithoutWaitingForDurableStore(t *testing.T) {
 		}
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("Done() waited for blocked durable persistence")
+	}
+	close(sessions.release)
+	select {
+	case <-sessions.completed:
+	case <-time.After(time.Second):
+		t.Fatal("exit persistence did not resume")
 	}
 }
 
@@ -316,6 +325,29 @@ func startedManager(t *testing.T, id terminal.SessionID) (*session.Manager, *ter
 		t.Fatal(err)
 	}
 	return manager, sessions, backend
+}
+
+func waitForState(
+	t *testing.T,
+	sessions terminalstore.Store,
+	id terminal.SessionID,
+	want terminal.State,
+) terminal.Session {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for {
+		current, err := sessions.Get(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.State == want {
+			return current
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session %q state = %q, want %q", id, current.State, want)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 type committedErrorStore struct {

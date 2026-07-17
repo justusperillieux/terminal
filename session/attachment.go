@@ -107,15 +107,17 @@ func (attachment *Attachment) forwardDone() {
 	go func() {
 		exit, ok := <-attachment.raw.Done()
 		if ok {
+			attachment.done <- exit
+		}
+		close(attachment.done)
+		attachment.manager.unregisterAttachment(attachment)
+		if ok {
 			_ = attachment.manager.persistObservedExit(
 				attachment.closeContext,
 				attachment.id,
 				exit,
 			)
-			attachment.done <- exit
 		}
-		close(attachment.done)
-		attachment.manager.unregisterAttachment(attachment)
 	}()
 }
 
