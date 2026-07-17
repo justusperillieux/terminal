@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	lifecyclememory "github.com/justusschock/go-lifecycle/memory"
 	terminal "github.com/justusschock/go-terminal"
@@ -241,6 +242,52 @@ func TestAttachmentForwardsAndPersistsProcessExit(t *testing.T) {
 	}
 }
 
+func TestAttachmentDeliversExitWithoutWaitingForDurableStore(t *testing.T) {
+	t.Parallel()
+
+	backend := newFakeBackend("fake")
+	baseStore := terminalstore.NewMemory()
+	sessions := &blockingExitStore{
+		Store:     baseStore,
+		entered:   make(chan struct{}),
+		release:   make(chan struct{}),
+		completed: make(chan struct{}),
+	}
+	manager, err := session.NewManager(session.Options{
+		Store:          sessions,
+		LifecycleStore: lifecyclememory.NewStore(),
+		Backends:       []terminal.Backend{backend},
+		Clock:          fixedClock(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(context.Background(), validSpec("blocked-exit-1", "fake")); err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := manager.Attach(context.Background(), "blocked-exit-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExit := terminal.Exit{Code: 23, At: fixedTime()}
+	backend.exit("blocked-exit-1", wantExit)
+	select {
+	case <-sessions.entered:
+	case <-time.After(time.Second):
+		t.Fatal("exit observer did not reach durable store")
+	}
+	defer close(sessions.release)
+
+	select {
+	case got := <-attachment.Done():
+		if got.Code != wantExit.Code {
+			t.Fatalf("Done() exit = %#v, want %#v", got, wantExit)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("Done() waited for blocked durable persistence")
+	}
+}
+
 func validSpec(id terminal.SessionID, backend string) terminal.Spec {
 	return terminal.Spec{
 		ID:        id,
@@ -274,6 +321,37 @@ func startedManager(t *testing.T, id terminal.SessionID) (*session.Manager, *ter
 type committedErrorStore struct {
 	terminalstore.Store
 	once sync.Once
+}
+
+type blockingExitStore struct {
+	terminalstore.Store
+	entered   chan struct{}
+	release   chan struct{}
+	completed chan struct{}
+	once      sync.Once
+}
+
+func (store *blockingExitStore) CompareAndSwap(
+	ctx context.Context,
+	current terminal.Session,
+	expectedVersion uint64,
+) (terminal.Session, error) {
+	if current.State != terminal.StateExited {
+		return store.Store.CompareAndSwap(ctx, current, expectedVersion)
+	}
+	store.once.Do(func() { close(store.entered) })
+	select {
+	case <-store.release:
+	case <-ctx.Done():
+		return terminal.Session{}, ctx.Err()
+	}
+	stored, err := store.Store.CompareAndSwap(ctx, current, expectedVersion)
+	select {
+	case <-store.completed:
+	default:
+		close(store.completed)
+	}
+	return stored, err
 }
 
 func (store *committedErrorStore) CompareAndSwap(
