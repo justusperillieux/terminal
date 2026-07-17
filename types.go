@@ -147,6 +147,7 @@ type Session struct {
 	State       State     `json:"state"`
 	PID         int       `json:"pid,omitempty"`
 	AttachEpoch uint64    `json:"attach_epoch"`
+	ResizeLease uint64    `json:"resize_lease,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	Exit        *Exit     `json:"exit,omitempty"`

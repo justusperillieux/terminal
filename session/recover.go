@@ -28,6 +28,10 @@ func (manager *Manager) Recover(ctx context.Context) error {
 		if err := context.Cause(ctx); err != nil {
 			return err
 		}
+		current, err = manager.clearResizeLease(ctx, current.ID)
+		if err != nil {
+			return err
+		}
 		switch current.State {
 		case terminal.StateStarting:
 			err = manager.recoverStarting(ctx, current)
@@ -49,6 +53,32 @@ func (manager *Manager) Recover(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (manager *Manager) clearResizeLease(
+	ctx context.Context,
+	id terminal.SessionID,
+) (terminal.Session, error) {
+	for range maximumCASAttempts {
+		current, err := manager.store.Get(ctx, id)
+		if err != nil {
+			return terminal.Session{}, err
+		}
+		if current.ResizeLease == 0 {
+			return current, nil
+		}
+		updated := current.Clone()
+		updated.ResizeLease = 0
+		updated.UpdatedAt = manager.clock().UTC()
+		stored, err := manager.store.CompareAndSwap(ctx, updated, current.Version)
+		if err == nil {
+			return stored, nil
+		}
+		if !errors.Is(err, terminal.ErrConflict) {
+			return terminal.Session{}, err
+		}
+	}
+	return terminal.Session{}, terminal.ErrConflict
 }
 
 func (manager *Manager) recoverStarting(ctx context.Context, current terminal.Session) error {

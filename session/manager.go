@@ -429,17 +429,20 @@ func (manager *Manager) Resize(
 	if attachment == nil {
 		return terminal.ErrDetached
 	}
-	current, err := manager.store.Get(ctx, id)
+	lease, err := manager.acquireResizeLease(ctx, id, epoch)
 	if err != nil {
 		return err
 	}
-	if current.State != terminal.StateRunning || current.AttachEpoch != epoch {
-		return terminal.ErrDetached
-	}
-	if err := attachment.raw.Resize(ctx, size); err != nil {
-		return err
-	}
-	return manager.persistSize(ctx, id, epoch, size)
+	resizeErr := attachment.raw.Resize(ctx, size)
+	finishErr := manager.finishResize(
+		context.WithoutCancel(ctx),
+		id,
+		epoch,
+		lease,
+		size,
+		resizeErr == nil,
+	)
+	return errors.Join(resizeErr, finishErr)
 }
 
 // Kill records a recoverable stopping state before requesting idempotent
@@ -494,6 +497,9 @@ func (manager *Manager) persistAttached(ctx context.Context, id terminal.Session
 		if current.State != terminal.StateRunning && current.State != terminal.StateDetached {
 			return terminal.Session{}, terminal.ErrExited
 		}
+		if current.ResizeLease != 0 {
+			return terminal.Session{}, terminal.ErrConflict
+		}
 		if current.AttachEpoch == math.MaxUint64 {
 			return terminal.Session{}, terminal.ErrConflict
 		}
@@ -541,27 +547,62 @@ func (manager *Manager) persistDetached(ctx context.Context, id terminal.Session
 	return terminal.ErrConflict
 }
 
-func (manager *Manager) persistSize(
+func (manager *Manager) acquireResizeLease(
 	ctx context.Context,
 	id terminal.SessionID,
 	epoch uint64,
+) (uint64, error) {
+	for range maximumCASAttempts {
+		current, err := manager.store.Get(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		if current.State != terminal.StateRunning || current.AttachEpoch != epoch {
+			return 0, terminal.ErrDetached
+		}
+		if current.ResizeLease != 0 || current.Version == 0 || current.Version == math.MaxUint64 {
+			return 0, terminal.ErrConflict
+		}
+		updated := current.Clone()
+		updated.ResizeLease = current.Version
+		updated.UpdatedAt = manager.clock().UTC()
+		stored, err := manager.store.CompareAndSwap(ctx, updated, current.Version)
+		if err == nil {
+			return stored.ResizeLease, nil
+		} else if !errors.Is(err, terminal.ErrConflict) {
+			return 0, err
+		}
+	}
+	return 0, terminal.ErrConflict
+}
+
+func (manager *Manager) finishResize(
+	ctx context.Context,
+	id terminal.SessionID,
+	epoch uint64,
+	lease uint64,
 	size terminal.Size,
+	resized bool,
 ) error {
 	for range maximumCASAttempts {
 		current, err := manager.store.Get(ctx, id)
 		if err != nil {
 			return err
 		}
-		if current.State != terminal.StateRunning || current.AttachEpoch != epoch {
-			return terminal.ErrDetached
-		}
-		if current.Spec.Size == size {
-			return nil
+		if current.ResizeLease != lease {
+			return terminal.ErrConflict
 		}
 		updated := current.Clone()
-		updated.Spec.Size = size
+		updated.ResizeLease = 0
 		updated.UpdatedAt = manager.clock().UTC()
+		currentGeneration := current.AttachEpoch == epoch
+		if resized && currentGeneration {
+			updated.Spec.Size = size
+		}
 		if _, err := manager.store.CompareAndSwap(ctx, updated, current.Version); err == nil {
+			if !currentGeneration || current.State != terminal.StateRunning {
+				return terminal.ErrDetached
+			}
 			return nil
 		} else if !errors.Is(err, terminal.ErrConflict) {
 			return err
@@ -588,6 +629,9 @@ func (manager *Manager) persistStopping(
 			return current, false, nil
 		case terminal.StateRunning, terminal.StateDetached:
 		default:
+			return terminal.Session{}, false, terminal.ErrConflict
+		}
+		if current.ResizeLease != 0 {
 			return terminal.Session{}, false, terminal.ErrConflict
 		}
 		updated := current.Clone()
@@ -620,6 +664,7 @@ func (manager *Manager) persistKilled(ctx context.Context, id terminal.SessionID
 		updated := current.Clone()
 		updated.State = terminal.StateExited
 		updated.PID = 0
+		updated.ResizeLease = 0
 		updated.UpdatedAt = now
 		updated.Exit = &terminal.Exit{Code: -1, Signal: "kill", At: now}
 		if _, err := manager.store.CompareAndSwap(ctx, updated, current.Version); err == nil {
@@ -657,6 +702,7 @@ func (manager *Manager) persistBackendTerminal(
 		updated := current.Clone()
 		updated.State = inspected.State
 		updated.PID = 0
+		updated.ResizeLease = 0
 		updated.UpdatedAt = inspected.UpdatedAt.UTC()
 		if updated.UpdatedAt.IsZero() {
 			updated.UpdatedAt = manager.clock().UTC()
