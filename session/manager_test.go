@@ -452,6 +452,33 @@ func TestKillPersistsRetainedBackendExitSnapshot(t *testing.T) {
 	}
 }
 
+func TestKillAttestsRetainedBackendAfterResize(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, backend := startedManager(t, "kill-resized-retained-1")
+	attachment, err := manager.Attach(context.Background(), "kill-resized-retained-1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := attachment.Resize(context.Background(), terminal.Size{Rows: 40, Columns: 120}); err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	backend.retainExited = true
+	backend.mu.Unlock()
+
+	if err := manager.Kill(context.Background(), "kill-resized-retained-1"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), "kill-resized-retained-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateExited || current.Exit == nil || current.Exit.Code != 137 {
+		t.Fatalf("stored session = %#v, want retained backend exit after resize", current)
+	}
+}
+
 func TestStartRejectsExistingBackendSessionWithDifferentFullSpec(t *testing.T) {
 	t.Parallel()
 

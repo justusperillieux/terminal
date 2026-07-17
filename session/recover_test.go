@@ -178,6 +178,23 @@ func TestRecoverPersistsRetainedBackendExitSnapshot(t *testing.T) {
 	}
 }
 
+func TestRecoverAttestsLiveBackendAfterResize(t *testing.T) {
+	t.Parallel()
+
+	manager, _, _ := startedManager(t, "recover-resized-live-1")
+	attachment, err := manager.Attach(context.Background(), "recover-resized-live-1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := attachment.Resize(context.Background(), terminal.Size{Rows: 40, Columns: 120}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRecoverHonorsCancellationBeforeMutation(t *testing.T) {
 	t.Parallel()
 
