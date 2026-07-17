@@ -388,6 +388,12 @@ func TestListStrictlyValidatesRegistryAndBoundsOutput(t *testing.T) {
 		{name: "negative epoch", output: mustRegistry(t, registryRecord{Name: "term", PID: 1, Epoch: -1, CWD: "/", Command: "/bin/sh"})},
 		{name: "NUL cwd", output: mustRegistry(t, registryRecord{Name: "term", PID: 1, Epoch: 1, CWD: "/tmp\x00bad", Command: "/bin/sh"})},
 		{name: "NUL command", output: mustRegistry(t, registryRecord{Name: "term", PID: 1, Epoch: 1, CWD: "/tmp", Command: "bad\x00command"})},
+		{name: "null instead of array", output: []byte(`null`)},
+		{name: "duplicate name", output: mustRegistry(t,
+			registryRecord{Name: "term", PID: 1, Epoch: 1, CWD: "/", Command: "/bin/sh"},
+			registryRecord{Name: "term", PID: 2, Epoch: 2, CWD: "/", Command: "/bin/sh"},
+		)},
+		{name: "invalid UTF-8", output: append([]byte(`[{"name":"term","pid":1,"epoch":1,"cwd":"/","command":"`), []byte{0xff, '"', '}', ']'}...)},
 		{name: "trailing value", output: []byte(`[] {}`)},
 		{name: "over limit", output: bytes.Repeat([]byte{'x'}, commandOutputLimit+1)},
 	}
@@ -736,6 +742,70 @@ func TestClientExitReleasesWriterWithoutCompletingSessionDone(t *testing.T) {
 	receiveExit(t, replacement.Done())
 	_ = attachment.Close()
 	_ = replacement.Close()
+}
+
+func TestRegistryAbsenceDoesNotCompleteAttachmentAddedDuringPoll(t *testing.T) {
+	clock := newFakeClock()
+	first := newFakeProcess()
+	second := newFakeProcess()
+	record := mustRegistry(t, registryRecord{Name: "recreated", PID: 11, Epoch: 1, CWD: "/", Command: "/bin/sh"})
+	pollEntered := make(chan struct{})
+	releasePoll := make(chan struct{})
+	var listCalls atomic.Int32
+	var finalAbsence atomic.Bool
+	runner := &fakeRunner{processes: []litterm.Process{first, second}}
+	runner.runHook = func(invocation litterm.Invocation, _ int64) ([]byte, error) {
+		if invocation.Args[0] == "-n" {
+			return nil, nil
+		}
+		if invocation.Args[0] != "--json" {
+			return nil, errors.New("unexpected invocation")
+		}
+		switch listCalls.Add(1) {
+		case 1:
+			return bytes.Clone(record), nil
+		case 2:
+			close(pollEntered)
+			<-releasePoll
+			return []byte(`[]`), nil
+		default:
+			if finalAbsence.Load() {
+				return []byte(`[]`), nil
+			}
+			return bytes.Clone(record), nil
+		}
+	}
+	backend := newBackend(t, runner, clock)
+	if _, err := backend.Start(context.Background(), testSpec("recreated")); err != nil {
+		t.Fatal(err)
+	}
+	oldAttachment, err := backend.Attach(context.Background(), "recreated", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oldAttachment.Close(); err != nil {
+		t.Fatal(err)
+	}
+	clock.waitForTimers(t, 1)
+	clock.fireNext(t)
+	select {
+	case <-pollEntered:
+	case <-time.After(testTimeout):
+		t.Fatal("registry poll did not start")
+	}
+	newAttachment, err := backend.Attach(context.Background(), "recreated", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(releasePoll)
+	receiveExit(t, oldAttachment.Done())
+	assertNoExit(t, newAttachment.Done())
+
+	finalAbsence.Store(true)
+	clock.waitForTimers(t, 1)
+	clock.fireNext(t)
+	receiveExit(t, newAttachment.Done())
+	_ = newAttachment.Close()
 }
 
 func TestKillConfirmsAbsenceIsIdempotentAndCompletesSubscribers(t *testing.T) {
