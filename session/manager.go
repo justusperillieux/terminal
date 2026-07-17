@@ -114,14 +114,7 @@ func (manager *Manager) Start(ctx context.Context, spec terminal.Spec) (terminal
 			return manager.persistRunning(actionCtx, ownedSpec, live)
 		},
 		RollbackBackendStart: func(actionCtx context.Context) error {
-			killErr := backend.Kill(actionCtx, ownedSpec.ID)
-			if errors.Is(killErr, terminal.ErrNotFound) {
-				killErr = nil
-			}
-			if killErr != nil {
-				return killErr
-			}
-			return manager.markStartFailed(actionCtx, ownedSpec.ID)
+			return manager.rollbackBackendStart(actionCtx, backend, ownedSpec)
 		},
 	})
 	if err != nil {
@@ -183,17 +176,50 @@ func ensureBackendStarted(ctx context.Context, backend terminal.Backend, spec te
 		return terminal.Session{}, err
 	}
 
-	started, err := backend.Start(ctx, spec.Clone())
-	if errors.Is(err, terminal.ErrConflict) {
-		started, err = backend.Inspect(ctx, spec.ID)
+	started, startErr := backend.Start(ctx, spec.Clone())
+	if startErr == nil {
+		if err := validateLiveSession(started, spec); err != nil {
+			return terminal.Session{}, err
+		}
+		return started, nil
+	}
+
+	inspected, inspectErr := backend.Inspect(ctx, spec.ID)
+	if inspectErr == nil {
+		if err := validateLiveSession(inspected, spec); err != nil {
+			return terminal.Session{}, err
+		}
+		return inspected, nil
+	}
+	if errors.Is(inspectErr, terminal.ErrNotFound) {
+		return terminal.Session{}, startErr
+	}
+
+	// A later phase re-inspects so ambiguous creation remains rollback-eligible.
+	return terminal.Session{}, nil
+}
+
+func (manager *Manager) rollbackBackendStart(
+	ctx context.Context,
+	backend terminal.Backend,
+	spec terminal.Spec,
+) error {
+	current, err := backend.Inspect(ctx, spec.ID)
+	if errors.Is(err, terminal.ErrNotFound) {
+		return manager.markStartFailed(ctx, spec.ID)
 	}
 	if err != nil {
-		return terminal.Session{}, err
+		return errors.Join(err, manager.markStartFailed(ctx, spec.ID))
 	}
-	if err := validateLiveSession(started, spec); err != nil {
-		return terminal.Session{}, err
+	if err := validateBackendSession(current, spec); err != nil {
+		return manager.markStartFailed(ctx, spec.ID)
 	}
-	return started, nil
+	if current.State == terminal.StateRunning || current.State == terminal.StateDetached {
+		if err := backend.Kill(ctx, spec.ID); err != nil && !errors.Is(err, terminal.ErrNotFound) {
+			return errors.Join(err, manager.markStartFailed(ctx, spec.ID))
+		}
+	}
+	return manager.markStartFailed(ctx, spec.ID)
 }
 
 func validateLiveSession(current terminal.Session, spec terminal.Spec) error {
