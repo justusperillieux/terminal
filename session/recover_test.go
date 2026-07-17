@@ -3,6 +3,7 @@ package session_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	lifecyclememory "github.com/justusschock/go-lifecycle/memory"
@@ -28,6 +29,38 @@ func TestRecoverMarksMissingRunningSessionFailed(t *testing.T) {
 	}
 	if current.State != terminal.StateFailed || current.Exit == nil || current.Locator != "" || current.PID != 0 {
 		t.Fatalf("recovered session = %#v, want sanitized failure", current)
+	}
+}
+
+func TestRecoverDoesNotOverwriteConcurrentStoppingTransition(t *testing.T) {
+	t.Parallel()
+
+	backend := newFakeBackend("fake")
+	baseStore := terminalstore.NewMemory()
+	sessions := &recoveryStoppingStore{Memory: baseStore}
+	manager, err := session.NewManager(session.Options{
+		Store: sessions, LifecycleStore: lifecyclememory.NewStore(),
+		Backends: []terminal.Backend{backend}, Clock: fixedClock(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(context.Background(), validSpec("recovery-stopping-race-1", "fake")); err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	delete(backend.sessions, "recovery-stopping-race-1")
+	backend.mu.Unlock()
+
+	if err := manager.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	current, err := baseStore.Get(context.Background(), "recovery-stopping-race-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateStopping || current.Exit != nil {
+		t.Fatalf("recovery overwrote concurrent stopping transition: %#v", current)
 	}
 }
 
@@ -229,4 +262,34 @@ func TestRecoverMarksSessionWithUnavailableBackendFailed(t *testing.T) {
 	if current.State != terminal.StateFailed || current.Locator != "" || current.PID != 0 {
 		t.Fatalf("recovered session = %#v, want unavailable failure", current)
 	}
+}
+
+type recoveryStoppingStore struct {
+	*terminalstore.Memory
+	once sync.Once
+}
+
+func (store *recoveryStoppingStore) CompareAndSwap(
+	ctx context.Context,
+	current terminal.Session,
+	expectedVersion uint64,
+) (terminal.Session, error) {
+	if current.State != terminal.StateFailed {
+		return store.Memory.CompareAndSwap(ctx, current, expectedVersion)
+	}
+	injected := false
+	store.once.Do(func() {
+		injected = true
+		latest, err := store.Memory.Get(ctx, current.ID)
+		if err != nil {
+			return
+		}
+		latest.State = terminal.StateStopping
+		latest.UpdatedAt = fixedTime()
+		_, _ = store.Memory.CompareAndSwap(ctx, latest, latest.Version)
+	})
+	if injected {
+		return terminal.Session{}, terminal.ErrConflict
+	}
+	return store.Memory.CompareAndSwap(ctx, current, expectedVersion)
 }
