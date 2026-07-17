@@ -190,6 +190,58 @@ type resizableProcess struct {
 	resizeErr error
 }
 
+type blockingWriteCloser struct {
+	started   chan struct{}
+	detached  chan struct{}
+	startOnce sync.Once
+	closeOnce sync.Once
+}
+
+func newBlockingWriteCloser() *blockingWriteCloser {
+	return &blockingWriteCloser{started: make(chan struct{}), detached: make(chan struct{})}
+}
+
+func (writer *blockingWriteCloser) Write(_ []byte) (int, error) {
+	writer.startOnce.Do(func() { close(writer.started) })
+	<-writer.detached
+	return 0, terminal.ErrDetached
+}
+
+func (writer *blockingWriteCloser) Close() error {
+	writer.closeOnce.Do(func() { close(writer.detached) })
+	return nil
+}
+
+type blockingCloseProcess struct {
+	*resizableProcess
+	stdin        *blockingWriteCloser
+	closeStarted chan struct{}
+	releaseClose chan struct{}
+	closeErr     error
+}
+
+func newBlockingCloseProcess(closeErr error) *blockingCloseProcess {
+	return &blockingCloseProcess{
+		resizableProcess: &resizableProcess{fakeProcess: newFakeProcess()},
+		stdin:            newBlockingWriteCloser(),
+		closeStarted:     make(chan struct{}),
+		releaseClose:     make(chan struct{}),
+		closeErr:         closeErr,
+	}
+}
+
+func (process *blockingCloseProcess) Stdin() io.WriteCloser {
+	return process.stdin
+}
+
+func (process *blockingCloseProcess) Close() error {
+	_ = process.stdin.Close()
+	_ = process.fakeProcess.Close()
+	close(process.closeStarted)
+	<-process.releaseClose
+	return process.closeErr
+}
+
 func (process *resizableProcess) Resize(ctx context.Context, size terminal.Size) error {
 	if err := context.Cause(ctx); err != nil {
 		return err
@@ -799,6 +851,72 @@ func TestWritableAttachmentIsExclusiveAndCloseReleasesItSynchronously(t *testing
 	receiveExit(t, attachment.Done())
 	receiveExit(t, reconnected.Done())
 	_ = reconnected.Close()
+}
+
+func TestCloseRetainsWriterUntilProcessTeardownCompletes(t *testing.T) {
+	clock := newFakeClock()
+	closeFailure := errors.New("close failed")
+	first := newBlockingCloseProcess(closeFailure)
+	var unblockOnce sync.Once
+	unblockClose := func() { unblockOnce.Do(func() { close(first.releaseClose) }) }
+	defer unblockClose()
+	second := newFakeProcess()
+	runner := &fakeRunner{
+		runDefault: runResponse{output: mustRegistry(t, registryRecord{Name: "close-handoff", PID: 10, Epoch: 1, CWD: "/", Command: "/bin/sh"})},
+		processes:  []litterm.Process{first, second},
+	}
+	backend := newBackend(t, runner, clock)
+	attachment, err := backend.Attach(context.Background(), "close-handoff", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeResult := make(chan error, 1)
+	go func() {
+		_, writeErr := attachment.Write([]byte("blocked"))
+		writeResult <- writeErr
+	}()
+	select {
+	case <-first.stdin.started:
+	case <-time.After(testTimeout):
+		t.Fatal("Write did not block in the process stream")
+	}
+	closeResult := make(chan error, 1)
+	go func() { closeResult <- attachment.Close() }()
+	select {
+	case <-first.closeStarted:
+	case <-time.After(testTimeout):
+		t.Fatal("Process.Close did not reach its blocking point")
+	}
+	if err := receiveError(t, writeResult); !errors.Is(err, terminal.ErrDetached) {
+		t.Errorf("blocked Write error = %v, want ErrDetached", err)
+	}
+	if err := attachment.Resize(context.Background(), terminal.Size{Rows: 10, Columns: 10}); !errors.Is(err, terminal.ErrDetached) {
+		t.Errorf("Resize during Close error = %v, want ErrDetached", err)
+	}
+	earlyReplacement, earlyErr := backend.Attach(context.Background(), "close-handoff", false)
+	if earlyErr != nil && !errors.Is(earlyErr, terminal.ErrConflict) {
+		t.Errorf("replacement during Close error = %v, want ErrConflict", earlyErr)
+	}
+	unblockClose()
+	if err := receiveError(t, closeResult); !errors.Is(err, closeFailure) {
+		t.Errorf("Close error = %v, want process Close error", err)
+	}
+	if err := attachment.Close(); !errors.Is(err, closeFailure) {
+		t.Errorf("repeated Close error = %v, want process Close error", err)
+	}
+	if first.closes.Load() != 1 {
+		t.Errorf("process close count = %d, want 1", first.closes.Load())
+	}
+	if earlyReplacement != nil {
+		_ = earlyReplacement.Close()
+		t.Fatal("replacement attached before Process.Close completed")
+	}
+	replacement, err := backend.Attach(context.Background(), "close-handoff", false)
+	if err != nil {
+		t.Fatalf("replacement after Close = %v", err)
+	}
+	assertNoExit(t, attachment.Done())
+	_ = replacement.Close()
 }
 
 func TestCloseUnblocksIOButDoneWaitsForSharedRegistryMonitor(t *testing.T) {
