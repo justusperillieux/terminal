@@ -137,6 +137,17 @@ func (backend *fakeBackend) counts() (starts, kills int) {
 	return backend.starts, backend.kills
 }
 
+func (backend *fakeBackend) exit(id terminal.SessionID, exit terminal.Exit) {
+	backend.mu.Lock()
+	delete(backend.sessions, id)
+	attachments := append([]*fakeAttachment(nil), backend.attached[id]...)
+	backend.mu.Unlock()
+	for _, attachment := range attachments {
+		attachment.done <- exit
+		close(attachment.done)
+	}
+}
+
 type fakeAttachment struct {
 	readOnly bool
 	done     chan terminal.Exit

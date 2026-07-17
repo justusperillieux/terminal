@@ -215,6 +215,32 @@ func TestKillPersistsStoppingBeforeBackendEffectAndExitedAfterAbsence(t *testing
 	}
 }
 
+func TestAttachmentForwardsAndPersistsProcessExit(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, backend := startedManager(t, "exit-1")
+	attachment, err := manager.Attach(context.Background(), "exit-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExit := terminal.Exit{Code: 17, At: fixedTime()}
+	backend.exit("exit-1", wantExit)
+	gotExit, ok := <-attachment.Done()
+	if !ok || gotExit.Code != wantExit.Code || !gotExit.At.Equal(wantExit.At) {
+		t.Fatalf("Done() = (%#v, %t), want %#v", gotExit, ok, wantExit)
+	}
+	if _, ok := <-attachment.Done(); ok {
+		t.Fatal("Done() yielded more than one exit")
+	}
+	current, err := sessions.Get(context.Background(), "exit-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateExited || current.Exit == nil || current.Exit.Code != wantExit.Code {
+		t.Fatalf("stored session = %#v, want observed exit", current)
+	}
+}
+
 func validSpec(id terminal.SessionID, backend string) terminal.Spec {
 	return terminal.Spec{
 		ID:        id,

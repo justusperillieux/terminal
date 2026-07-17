@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
+	"sync"
 	"time"
 
 	lifecycle "github.com/justusschock/go-lifecycle"
@@ -29,6 +31,9 @@ type Manager struct {
 	lifecycleStore lifecycle.Store
 	backends       map[string]terminal.Backend
 	clock          func() time.Time
+
+	attachmentMu sync.RWMutex
+	attachments  map[terminal.SessionID]map[uint64]*Attachment
 }
 
 // NewManager validates dependencies and constructs a terminal session manager.
@@ -62,6 +67,7 @@ func NewManager(options Options) (*Manager, error) {
 		lifecycleStore: options.LifecycleStore,
 		backends:       backends,
 		clock:          clock,
+		attachments:    make(map[terminal.SessionID]map[uint64]*Attachment),
 	}, nil
 }
 
@@ -268,6 +274,326 @@ func (manager *Manager) markStartFailed(ctx context.Context, id terminal.Session
 		}
 	}
 	return terminal.ErrConflict
+}
+
+// Attach opens a backend attachment and records a new durable attachment
+// generation. Closing the returned attachment records a detached state only
+// while that generation is still current.
+func (manager *Manager) Attach(
+	ctx context.Context,
+	id terminal.SessionID,
+	readOnly bool,
+) (*Attachment, error) {
+	if manager == nil {
+		return nil, invalidOption("manager")
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	if err := id.Validate(); err != nil {
+		return nil, err
+	}
+	current, err := manager.store.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if current.State != terminal.StateRunning && current.State != terminal.StateDetached {
+		return nil, terminal.ErrExited
+	}
+	backend, exists := manager.backends[current.Backend]
+	if !exists {
+		return nil, terminal.ErrUnsupported
+	}
+	raw, err := backend.Attach(ctx, id, readOnly)
+	if err != nil {
+		return nil, err
+	}
+	if interfaceIsNil(raw) || raw.Done() == nil {
+		if !interfaceIsNil(raw) {
+			_ = raw.Close()
+		}
+		return nil, invalidOption("backend attachment")
+	}
+
+	attached, err := manager.persistAttached(ctx, id)
+	if err != nil {
+		return nil, errors.Join(err, raw.Close())
+	}
+	attachment := newAttachment(manager, raw, id, attached.AttachEpoch, context.WithoutCancel(ctx))
+	manager.registerAttachment(attachment)
+
+	latest, err := manager.store.Get(ctx, id)
+	if err != nil || latest.State != terminal.StateRunning || latest.AttachEpoch != attachment.epoch {
+		closeErr := attachment.closeWithContext(context.WithoutCancel(ctx))
+		if err == nil {
+			err = terminal.ErrExited
+		}
+		return nil, errors.Join(err, closeErr)
+	}
+	attachment.forwardDone()
+	return attachment, nil
+}
+
+// Detach closes an active attachment generation, or records a detached state
+// for a generation whose live handle is no longer held by this Manager.
+func (manager *Manager) Detach(ctx context.Context, id terminal.SessionID, epoch uint64) error {
+	if manager == nil {
+		return invalidOption("manager")
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	if err := id.Validate(); err != nil || epoch == 0 {
+		return terminal.ErrInvalidSpec
+	}
+	if attachment := manager.lookupAttachment(id, epoch); attachment != nil {
+		return attachment.closeWithContext(ctx)
+	}
+	return manager.persistDetached(ctx, id, epoch)
+}
+
+// Resize resizes and durably records the current writable attachment
+// generation.
+func (manager *Manager) Resize(
+	ctx context.Context,
+	id terminal.SessionID,
+	epoch uint64,
+	size terminal.Size,
+) error {
+	if manager == nil {
+		return invalidOption("manager")
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	if err := id.Validate(); err != nil || epoch == 0 {
+		return terminal.ErrInvalidSpec
+	}
+	if err := size.Validate(); err != nil {
+		return err
+	}
+	attachment := manager.lookupAttachment(id, epoch)
+	if attachment == nil {
+		return terminal.ErrDetached
+	}
+	current, err := manager.store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if current.State != terminal.StateRunning || current.AttachEpoch != epoch {
+		return terminal.ErrDetached
+	}
+	if err := attachment.raw.Resize(ctx, size); err != nil {
+		return err
+	}
+	return manager.persistSize(ctx, id, epoch, size)
+}
+
+// Kill records a recoverable stopping state before requesting idempotent
+// backend termination, then records exited only after confirming absence.
+func (manager *Manager) Kill(ctx context.Context, id terminal.SessionID) error {
+	if manager == nil {
+		return invalidOption("manager")
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	if err := id.Validate(); err != nil {
+		return err
+	}
+	stopping, terminalState, err := manager.persistStopping(ctx, id)
+	if err != nil || terminalState {
+		return err
+	}
+	backend, exists := manager.backends[stopping.Backend]
+	if !exists {
+		return terminal.ErrUnsupported
+	}
+	if err := backend.Kill(ctx, id); err != nil && !errors.Is(err, terminal.ErrNotFound) {
+		return err
+	}
+	if _, err := backend.Inspect(ctx, id); err == nil {
+		return terminal.ErrConflict
+	} else if !errors.Is(err, terminal.ErrNotFound) {
+		return err
+	}
+	return manager.persistKilled(ctx, id)
+}
+
+func (manager *Manager) persistAttached(ctx context.Context, id terminal.SessionID) (terminal.Session, error) {
+	for range maximumCASAttempts {
+		current, err := manager.store.Get(ctx, id)
+		if err != nil {
+			return terminal.Session{}, err
+		}
+		if current.State != terminal.StateRunning && current.State != terminal.StateDetached {
+			return terminal.Session{}, terminal.ErrExited
+		}
+		if current.AttachEpoch == math.MaxUint64 {
+			return terminal.Session{}, terminal.ErrConflict
+		}
+		updated := current.Clone()
+		updated.AttachEpoch++
+		updated.State = terminal.StateRunning
+		updated.UpdatedAt = manager.clock().UTC()
+		updated.Exit = nil
+		stored, err := manager.store.CompareAndSwap(ctx, updated, current.Version)
+		if err == nil {
+			return stored, nil
+		}
+		if !errors.Is(err, terminal.ErrConflict) {
+			return terminal.Session{}, err
+		}
+	}
+	return terminal.Session{}, terminal.ErrConflict
+}
+
+func (manager *Manager) persistDetached(ctx context.Context, id terminal.SessionID, epoch uint64) error {
+	for range maximumCASAttempts {
+		current, err := manager.store.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.AttachEpoch != epoch {
+			return nil
+		}
+		switch current.State {
+		case terminal.StateDetached, terminal.StateStopping, terminal.StateExited, terminal.StateFailed:
+			return nil
+		case terminal.StateRunning:
+		default:
+			return terminal.ErrConflict
+		}
+		updated := current.Clone()
+		updated.State = terminal.StateDetached
+		updated.UpdatedAt = manager.clock().UTC()
+		if _, err := manager.store.CompareAndSwap(ctx, updated, current.Version); err == nil {
+			return nil
+		} else if !errors.Is(err, terminal.ErrConflict) {
+			return err
+		}
+	}
+	return terminal.ErrConflict
+}
+
+func (manager *Manager) persistSize(
+	ctx context.Context,
+	id terminal.SessionID,
+	epoch uint64,
+	size terminal.Size,
+) error {
+	for range maximumCASAttempts {
+		current, err := manager.store.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.State != terminal.StateRunning || current.AttachEpoch != epoch {
+			return terminal.ErrDetached
+		}
+		if current.Spec.Size == size {
+			return nil
+		}
+		updated := current.Clone()
+		updated.Spec.Size = size
+		updated.UpdatedAt = manager.clock().UTC()
+		if _, err := manager.store.CompareAndSwap(ctx, updated, current.Version); err == nil {
+			return nil
+		} else if !errors.Is(err, terminal.ErrConflict) {
+			return err
+		}
+	}
+	return terminal.ErrConflict
+}
+
+func (manager *Manager) persistStopping(
+	ctx context.Context,
+	id terminal.SessionID,
+) (terminal.Session, bool, error) {
+	for range maximumCASAttempts {
+		current, err := manager.store.Get(ctx, id)
+		if err != nil {
+			return terminal.Session{}, false, err
+		}
+		switch current.State {
+		case terminal.StateExited:
+			return current, true, nil
+		case terminal.StateFailed:
+			return terminal.Session{}, false, terminal.ErrExited
+		case terminal.StateStopping:
+			return current, false, nil
+		case terminal.StateRunning, terminal.StateDetached:
+		default:
+			return terminal.Session{}, false, terminal.ErrConflict
+		}
+		updated := current.Clone()
+		updated.State = terminal.StateStopping
+		updated.UpdatedAt = manager.clock().UTC()
+		stored, err := manager.store.CompareAndSwap(ctx, updated, current.Version)
+		if err == nil {
+			return stored, false, nil
+		}
+		if !errors.Is(err, terminal.ErrConflict) {
+			return terminal.Session{}, false, err
+		}
+	}
+	return terminal.Session{}, false, terminal.ErrConflict
+}
+
+func (manager *Manager) persistKilled(ctx context.Context, id terminal.SessionID) error {
+	for range maximumCASAttempts {
+		current, err := manager.store.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.State == terminal.StateExited {
+			return nil
+		}
+		if current.State != terminal.StateStopping {
+			return terminal.ErrConflict
+		}
+		now := manager.clock().UTC()
+		updated := current.Clone()
+		updated.State = terminal.StateExited
+		updated.PID = 0
+		updated.UpdatedAt = now
+		updated.Exit = &terminal.Exit{Code: -1, Signal: "kill", At: now}
+		if _, err := manager.store.CompareAndSwap(ctx, updated, current.Version); err == nil {
+			return nil
+		} else if !errors.Is(err, terminal.ErrConflict) {
+			return err
+		}
+	}
+	return terminal.ErrConflict
+}
+
+func (manager *Manager) registerAttachment(attachment *Attachment) {
+	manager.attachmentMu.Lock()
+	defer manager.attachmentMu.Unlock()
+	byEpoch := manager.attachments[attachment.id]
+	if byEpoch == nil {
+		byEpoch = make(map[uint64]*Attachment)
+		manager.attachments[attachment.id] = byEpoch
+	}
+	byEpoch[attachment.epoch] = attachment
+}
+
+func (manager *Manager) lookupAttachment(id terminal.SessionID, epoch uint64) *Attachment {
+	manager.attachmentMu.RLock()
+	defer manager.attachmentMu.RUnlock()
+	return manager.attachments[id][epoch]
+}
+
+func (manager *Manager) unregisterAttachment(attachment *Attachment) {
+	manager.attachmentMu.Lock()
+	defer manager.attachmentMu.Unlock()
+	byEpoch := manager.attachments[attachment.id]
+	if byEpoch[attachment.epoch] != attachment {
+		return
+	}
+	delete(byEpoch, attachment.epoch)
+	if len(byEpoch) == 0 {
+		delete(manager.attachments, attachment.id)
+	}
 }
 
 func startRunID(id terminal.SessionID) string {
