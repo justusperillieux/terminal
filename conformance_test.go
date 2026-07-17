@@ -110,6 +110,67 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 	}
 }
 
+func TestReleaseConfiguration(t *testing.T) {
+	command := exec.Command("go", "mod", "edit", "-json")
+	command.Env = append(os.Environ(), "GOWORK=off")
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("go mod edit -json: %v", err)
+	}
+	var module struct {
+		Go      string
+		Require []struct {
+			Path    string
+			Version string
+		}
+		Replace []json.RawMessage
+	}
+	if err := json.Unmarshal(output, &module); err != nil {
+		t.Fatal(err)
+	}
+	if module.Go != "1.22" {
+		t.Errorf("minimum Go version = %q, want 1.22", module.Go)
+	}
+	if len(module.Replace) != 0 {
+		t.Errorf("go.mod contains %d replace directives", len(module.Replace))
+	}
+	privateModules := 0
+	for _, requirement := range module.Require {
+		if !strings.HasPrefix(requirement.Path, "github.com/justusschock/go-") {
+			continue
+		}
+		privateModules++
+		if requirement.Version != "v0.2.0" {
+			t.Errorf("%s version = %s, want v0.2.0", requirement.Path, requirement.Version)
+		}
+	}
+	if privateModules == 0 {
+		t.Error("go.mod has no private github.com/justusschock/go-* dependencies")
+	}
+	if _, err := os.Stat("go.work"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("go.work must be absent, stat error = %v", err)
+	}
+
+	workflow, err := os.ReadFile(".github/workflows/ci.yml")
+	if err != nil {
+		t.Fatalf("read CI workflow: %v", err)
+	}
+	ci := string(workflow)
+	for _, required := range []string{
+		"1.22.x", "1.23.x", "1.24.x", "1.25.x", "1.26.x",
+		"persist-credentials: false",
+		"GO_MODULES_TOKEN: ${{ secrets.GO_MODULES_TOKEN }}",
+		"go mod download",
+		"go mod verify",
+		"go vet ./...",
+		"go test -race -count=1 ./...",
+	} {
+		if !strings.Contains(ci, required) {
+			t.Errorf("CI workflow is missing %q", required)
+		}
+	}
+}
+
 func readmeGoExample(readme, heading string) (string, error) {
 	start := strings.Index(readme, heading)
 	if start < 0 {
