@@ -197,16 +197,33 @@ func ensureBackendStarted(ctx context.Context, backend terminal.Backend, spec te
 }
 
 func validateLiveSession(current terminal.Session, spec terminal.Spec) error {
-	if err := current.Validate(); err != nil {
+	if err := validateBackendSession(current, spec); err != nil {
 		return err
-	}
-	if current.ID != spec.ID || current.Backend != spec.Backend ||
-		current.Spec.ID != spec.ID || current.Spec.Backend != spec.Backend ||
-		current.Spec.Command != spec.Command || current.Spec.Directory != spec.Directory {
-		return terminal.ErrConflict
 	}
 	if current.State != terminal.StateRunning && current.State != terminal.StateDetached {
 		return terminal.ErrExited
+	}
+	return nil
+}
+
+func validateBackendSession(current terminal.Session, spec terminal.Spec) error {
+	if err := current.Validate(); err != nil {
+		return err
+	}
+	if current.ID != spec.ID || current.Owner != spec.Owner || current.Backend != spec.Backend ||
+		!reflect.DeepEqual(current.Spec, spec) {
+		return terminal.ErrConflict
+	}
+	return nil
+}
+
+func validateBackendIncarnation(current, expected terminal.Session) error {
+	if err := validateBackendSession(current, expected.Spec); err != nil {
+		return err
+	}
+	if current.Locator != expected.Locator || current.PID != expected.PID ||
+		!current.CreatedAt.Equal(expected.CreatedAt) {
+		return terminal.ErrConflict
 	}
 	return nil
 }
@@ -234,6 +251,7 @@ func (manager *Manager) persistRunning(
 		updated.State = terminal.StateRunning
 		updated.Locator = live.Locator
 		updated.PID = live.PID
+		updated.CreatedAt = live.CreatedAt.UTC()
 		updated.UpdatedAt = manager.clock().UTC()
 		updated.Exit = nil
 		if _, err := manager.store.CompareAndSwap(ctx, updated, current.Version); err == nil {
@@ -412,12 +430,24 @@ func (manager *Manager) Kill(ctx context.Context, id terminal.SessionID) error {
 	if err := backend.Kill(ctx, id); err != nil && !errors.Is(err, terminal.ErrNotFound) {
 		return err
 	}
-	if _, err := backend.Inspect(ctx, id); err == nil {
-		return terminal.ErrConflict
-	} else if !errors.Is(err, terminal.ErrNotFound) {
+	inspected, err := backend.Inspect(ctx, id)
+	if errors.Is(err, terminal.ErrNotFound) {
+		return manager.persistKilled(ctx, id)
+	}
+	if err != nil {
 		return err
 	}
-	return manager.persistKilled(ctx, id)
+	if err := validateBackendIncarnation(inspected, stopping); err != nil {
+		return err
+	}
+	switch inspected.State {
+	case terminal.StateExited, terminal.StateFailed:
+		return manager.persistBackendTerminal(ctx, id, inspected)
+	case terminal.StateRunning, terminal.StateDetached:
+		return nil
+	default:
+		return terminal.ErrConflict
+	}
 }
 
 func (manager *Manager) persistAttached(ctx context.Context, id terminal.SessionID) (terminal.Session, error) {
@@ -557,6 +587,58 @@ func (manager *Manager) persistKilled(ctx context.Context, id terminal.SessionID
 		updated.PID = 0
 		updated.UpdatedAt = now
 		updated.Exit = &terminal.Exit{Code: -1, Signal: "kill", At: now}
+		if _, err := manager.store.CompareAndSwap(ctx, updated, current.Version); err == nil {
+			return nil
+		} else if !errors.Is(err, terminal.ErrConflict) {
+			return err
+		}
+	}
+	return terminal.ErrConflict
+}
+
+func (manager *Manager) persistBackendTerminal(
+	ctx context.Context,
+	id terminal.SessionID,
+	inspected terminal.Session,
+) error {
+	if inspected.State != terminal.StateExited && inspected.State != terminal.StateFailed {
+		return terminal.ErrConflict
+	}
+	for range maximumCASAttempts {
+		current, err := manager.store.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current.State == terminal.StateExited || current.State == terminal.StateFailed {
+			return nil
+		}
+		if current.State != terminal.StateRunning && current.State != terminal.StateDetached &&
+			current.State != terminal.StateStopping {
+			return terminal.ErrConflict
+		}
+		if err := validateBackendIncarnation(inspected, current); err != nil {
+			return err
+		}
+		updated := current.Clone()
+		updated.State = inspected.State
+		updated.PID = 0
+		updated.UpdatedAt = inspected.UpdatedAt.UTC()
+		if updated.UpdatedAt.IsZero() {
+			updated.UpdatedAt = manager.clock().UTC()
+		}
+		if inspected.Exit == nil {
+			updated.Exit = &terminal.Exit{Code: -1, At: updated.UpdatedAt}
+			if inspected.State == terminal.StateFailed {
+				updated.Exit.Err = "terminal process failed"
+			}
+		} else {
+			exit := *inspected.Exit
+			exit.At = exit.At.UTC()
+			if exit.At.IsZero() {
+				exit.At = updated.UpdatedAt
+			}
+			updated.Exit = &exit
+		}
 		if _, err := manager.store.CompareAndSwap(ctx, updated, current.Version); err == nil {
 			return nil
 		} else if !errors.Is(err, terminal.ErrConflict) {

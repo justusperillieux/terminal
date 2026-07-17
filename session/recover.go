@@ -78,8 +78,11 @@ func (manager *Manager) recoverStarting(ctx context.Context, current terminal.Se
 	if err != nil {
 		return err
 	}
-	if err := validateLiveSession(live, current.Spec); err != nil {
+	if err := validateBackendSession(live, current.Spec); err != nil {
 		return err
+	}
+	if live.State != terminal.StateRunning && live.State != terminal.StateDetached {
+		return manager.markRecoveryFailed(ctx, current.ID)
 	}
 	return manager.persistRunning(ctx, current.Spec, live)
 }
@@ -96,39 +99,17 @@ func (manager *Manager) recoverLive(ctx context.Context, current terminal.Sessio
 	if err != nil {
 		return err
 	}
-	if err := validateLiveSession(live, current.Spec); err != nil {
+	if err := validateBackendIncarnation(live, current); err != nil {
 		return err
 	}
-	return manager.reconcileLive(ctx, current.ID, live)
-}
-
-func (manager *Manager) reconcileLive(
-	ctx context.Context,
-	id terminal.SessionID,
-	live terminal.Session,
-) error {
-	for range maximumCASAttempts {
-		current, err := manager.store.Get(ctx, id)
-		if err != nil {
-			return err
-		}
-		if current.State != terminal.StateRunning && current.State != terminal.StateDetached {
-			return nil
-		}
-		if current.Locator == live.Locator && current.PID == live.PID {
-			return nil
-		}
-		updated := current.Clone()
-		updated.Locator = live.Locator
-		updated.PID = live.PID
-		updated.UpdatedAt = manager.clock().UTC()
-		if _, err := manager.store.CompareAndSwap(ctx, updated, current.Version); err == nil {
-			return nil
-		} else if !errors.Is(err, terminal.ErrConflict) {
-			return err
-		}
+	switch live.State {
+	case terminal.StateRunning, terminal.StateDetached:
+		return nil
+	case terminal.StateExited, terminal.StateFailed:
+		return manager.persistBackendTerminal(ctx, current.ID, live)
+	default:
+		return terminal.ErrConflict
 	}
-	return terminal.ErrConflict
 }
 
 func (manager *Manager) markRecoveryFailed(ctx context.Context, id terminal.SessionID) error {
