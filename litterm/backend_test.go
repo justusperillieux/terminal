@@ -568,6 +568,56 @@ func TestAttachUsesExactFlagsAndTransparentlyBridgesStreams(t *testing.T) {
 	finishAttachmentSession(t, runner, clock, attachment)
 }
 
+func TestCompletedAttachmentOperationsDoNotConsumeDoneExit(t *testing.T) {
+	tests := []struct {
+		name      string
+		operation func(terminal.Attachment) error
+	}{
+		{
+			name: "write",
+			operation: func(attachment terminal.Attachment) error {
+				_, err := attachment.Write([]byte("after exit"))
+				return err
+			},
+		},
+		{
+			name: "resize",
+			operation: func(attachment terminal.Attachment) error {
+				return attachment.Resize(context.Background(), terminal.Size{Rows: 40, Columns: 120})
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clock := newFakeClock()
+			process := &resizableProcess{fakeProcess: newFakeProcess()}
+			id := terminal.SessionID("done-" + test.name)
+			record := mustRegistry(t, registryRecord{Name: string(id), PID: 12, Epoch: 1, CWD: "/", Command: "/bin/sh"})
+			runner := &fakeRunner{runDefault: runResponse{output: record}, processes: []litterm.Process{process}}
+			backend := newBackend(t, runner, clock)
+			attachment, err := backend.Attach(context.Background(), id, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			runner.setDefault([]byte(`[]`), nil)
+			clock.waitForTimers(t, 1)
+			clock.fireNext(t)
+			waitForBufferedExit(t, attachment.Done())
+			if err := test.operation(attachment); !errors.Is(err, terminal.ErrExited) {
+				t.Fatalf("operation error = %v, want ErrExited", err)
+			}
+			exit := receiveExit(t, attachment.Done())
+			if exit.Code != -1 || exit.Err != "litterm session no longer registered" {
+				t.Fatalf("Done exit = %#v", exit)
+			}
+			if err := attachment.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestAttachUsesRegistryThenFallbackCommandAndReadOnlyMode(t *testing.T) {
 	clock := newFakeClock()
 	first := newFakeProcess()
@@ -1069,6 +1119,17 @@ func assertNoExit(t *testing.T, done <-chan terminal.Exit) {
 	case exit, open := <-done:
 		t.Fatalf("Done completed while session remained registered: exit=%#v open=%v", exit, open)
 	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func waitForBufferedExit(t *testing.T, done <-chan terminal.Exit) {
+	t.Helper()
+	deadline := time.Now().Add(testTimeout)
+	for len(done) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for buffered Done exit")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
