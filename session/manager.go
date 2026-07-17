@@ -14,23 +14,28 @@ import (
 	terminalstore "github.com/justusschock/go-terminal/store"
 )
 
-const maximumCASAttempts = 8
+const (
+	maximumCASAttempts            = 8
+	defaultExitPersistenceTimeout = time.Second
+)
 
 // Options supplies the durable stores and concrete terminal backends used by
 // a Manager.
 type Options struct {
-	Store          terminalstore.Store
-	LifecycleStore lifecycle.Store
-	Backends       []terminal.Backend
-	Clock          func() time.Time
+	Store                  terminalstore.Store
+	LifecycleStore         lifecycle.Store
+	Backends               []terminal.Backend
+	Clock                  func() time.Time
+	ExitPersistenceTimeout time.Duration
 }
 
 // Manager coordinates terminal backend effects with durable session state.
 type Manager struct {
-	store          terminalstore.Store
-	lifecycleStore lifecycle.Store
-	backends       map[string]terminal.Backend
-	clock          func() time.Time
+	store                  terminalstore.Store
+	lifecycleStore         lifecycle.Store
+	backends               map[string]terminal.Backend
+	clock                  func() time.Time
+	exitPersistenceTimeout time.Duration
 
 	attachmentMu sync.RWMutex
 	attachments  map[terminal.SessionID]map[uint64]*Attachment
@@ -62,12 +67,20 @@ func NewManager(options Options) (*Manager, error) {
 	if clock == nil {
 		clock = time.Now
 	}
+	exitPersistenceTimeout := options.ExitPersistenceTimeout
+	if exitPersistenceTimeout < 0 {
+		return nil, invalidOption("exit persistence timeout")
+	}
+	if exitPersistenceTimeout == 0 {
+		exitPersistenceTimeout = defaultExitPersistenceTimeout
+	}
 	return &Manager{
-		store:          options.Store,
-		lifecycleStore: options.LifecycleStore,
-		backends:       backends,
-		clock:          clock,
-		attachments:    make(map[terminal.SessionID]map[uint64]*Attachment),
+		store:                  options.Store,
+		lifecycleStore:         options.LifecycleStore,
+		backends:               backends,
+		clock:                  clock,
+		exitPersistenceTimeout: exitPersistenceTimeout,
+		attachments:            make(map[terminal.SessionID]map[uint64]*Attachment),
 	}, nil
 }
 

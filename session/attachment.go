@@ -14,12 +14,13 @@ var _ terminal.Attachment = (*Attachment)(nil)
 // Attachment is a generation-bearing terminal attachment managed together
 // with durable session state.
 type Attachment struct {
-	manager      *Manager
-	raw          terminal.Attachment
-	id           terminal.SessionID
-	epoch        uint64
-	closeContext context.Context
-	done         chan terminal.Exit
+	manager             *Manager
+	raw                 terminal.Attachment
+	id                  terminal.SessionID
+	epoch               uint64
+	closeContext        context.Context
+	done                chan terminal.Exit
+	exitPersistenceDone chan error
 
 	closeOnce sync.Once
 	closeErr  error
@@ -33,12 +34,13 @@ func newAttachment(
 	closeContext context.Context,
 ) *Attachment {
 	return &Attachment{
-		manager:      manager,
-		raw:          raw,
-		id:           id,
-		epoch:        epoch,
-		closeContext: closeContext,
-		done:         make(chan terminal.Exit, 1),
+		manager:             manager,
+		raw:                 raw,
+		id:                  id,
+		epoch:               epoch,
+		closeContext:        closeContext,
+		done:                make(chan terminal.Exit, 1),
+		exitPersistenceDone: make(chan error, 1),
 	}
 }
 
@@ -103,6 +105,17 @@ func (attachment *Attachment) Done() <-chan terminal.Exit {
 	return attachment.done
 }
 
+// ExitPersistenceDone reports the result of durably recording an observed
+// process exit. It yields exactly one result after Done reports an exit, then
+// closes. If the backend closes Done without an exit, it closes without a
+// result.
+func (attachment *Attachment) ExitPersistenceDone() <-chan error {
+	if attachment == nil {
+		return nil
+	}
+	return attachment.exitPersistenceDone
+}
+
 func (attachment *Attachment) forwardDone() {
 	go func() {
 		exit, ok := <-attachment.raw.Done()
@@ -111,13 +124,18 @@ func (attachment *Attachment) forwardDone() {
 		}
 		close(attachment.done)
 		attachment.manager.unregisterAttachment(attachment)
-		if ok {
-			_ = attachment.manager.persistObservedExit(
-				attachment.closeContext,
-				attachment.id,
-				exit,
-			)
+		if !ok {
+			close(attachment.exitPersistenceDone)
+			return
 		}
+		ctx, cancel := context.WithTimeout(
+			attachment.closeContext,
+			attachment.manager.exitPersistenceTimeout,
+		)
+		err := attachment.manager.persistObservedExit(ctx, attachment.id, exit)
+		cancel()
+		attachment.exitPersistenceDone <- err
+		close(attachment.exitPersistenceDone)
 	}()
 }
 
