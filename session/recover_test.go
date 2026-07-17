@@ -142,3 +142,42 @@ func TestRecoverHonorsCancellationBeforeMutation(t *testing.T) {
 		t.Fatalf("canceled recovery changed session from %#v to %#v", before, after)
 	}
 }
+
+func TestRecoverMarksSessionWithUnavailableBackendFailed(t *testing.T) {
+	t.Parallel()
+
+	sessions := terminalstore.NewMemory()
+	spec := validSpec("unavailable-1", "gone")
+	if _, err := sessions.CompareAndSwap(context.Background(), terminal.Session{
+		ID:        spec.ID,
+		Owner:     spec.Owner,
+		Backend:   spec.Backend,
+		Locator:   "gone:unavailable-1",
+		Spec:      spec,
+		State:     terminal.StateRunning,
+		PID:       81,
+		CreatedAt: fixedTime(),
+		UpdatedAt: fixedTime(),
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := session.NewManager(session.Options{
+		Store:          sessions,
+		LifecycleStore: lifecyclememory.NewStore(),
+		Backends:       []terminal.Backend{newFakeBackend("other")},
+		Clock:          fixedClock(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateFailed || current.Locator != "" || current.PID != 0 {
+		t.Fatalf("recovered session = %#v, want unavailable failure", current)
+	}
+}
