@@ -174,6 +174,23 @@ func TestSessionValidateAcceptsCompleteDurableRecord(t *testing.T) {
 	}
 }
 
+func TestStateValidateAcceptsEveryLifecycleState(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []terminal.State{
+		terminal.StateStarting,
+		terminal.StateRunning,
+		terminal.StateDetached,
+		terminal.StateStopping,
+		terminal.StateExited,
+		terminal.StateFailed,
+	} {
+		if err := state.Validate(); err != nil {
+			t.Fatalf("State(%q).Validate() error = %v", state, err)
+		}
+	}
+}
+
 func TestSessionValidateRejectsLossyAndInconsistentDurableFields(t *testing.T) {
 	tests := []struct {
 		name   string
