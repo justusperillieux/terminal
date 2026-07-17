@@ -5,7 +5,9 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
+	lifecycle "github.com/justusschock/go-lifecycle"
 	lifecyclememory "github.com/justusschock/go-lifecycle/memory"
 	terminal "github.com/justusschock/go-terminal"
 	"github.com/justusschock/go-terminal/session"
@@ -239,6 +241,76 @@ func TestRecoverClearsInterruptedResizeLease(t *testing.T) {
 	}
 	if current.ResizeLease != 0 {
 		t.Fatalf("ResizeLease = %d, want cleared", current.ResizeLease)
+	}
+}
+
+func TestRecoverDoesNotClearActiveResizeLeaseAcrossManagers(t *testing.T) {
+	sessions := terminalstore.NewMemory()
+	lifecycles := lifecyclememory.NewStore()
+	backend := newFakeBackend("fake")
+	newManager := func() *session.Manager {
+		manager, err := session.NewManager(session.Options{
+			Store: sessions, LifecycleStore: lifecycles,
+			Backends: []terminal.Backend{backend}, Clock: fixedClock(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return manager
+	}
+	firstManager := newManager()
+	secondManager := newManager()
+	if _, err := firstManager.Start(context.Background(), validSpec("recover-active-resize-1", "fake")); err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := firstManager.Attach(context.Background(), "recover-active-resize-1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	raw := backend.attached["recover-active-resize-1"][0]
+	raw.resizeEntered = make(chan struct{})
+	raw.resizeRelease = make(chan struct{})
+	backend.mu.Unlock()
+
+	resizeResult := make(chan error, 1)
+	go func() {
+		resizeResult <- attachment.Resize(context.Background(), terminal.Size{Rows: 45, Columns: 132})
+	}()
+	select {
+	case <-raw.resizeEntered:
+	case <-time.After(time.Second):
+		t.Fatal("Resize() did not reach the backend")
+	}
+
+	if err := secondManager.Recover(context.Background()); !errors.Is(err, lifecycle.ErrRunOwned) {
+		close(raw.resizeRelease)
+		t.Fatalf("concurrent Recover() error = %v, want ErrRunOwned", err)
+	}
+	current, err := sessions.Get(context.Background(), "recover-active-resize-1")
+	if err != nil {
+		close(raw.resizeRelease)
+		t.Fatal(err)
+	}
+	if current.ResizeLease == 0 {
+		close(raw.resizeRelease)
+		t.Fatal("concurrent Recover() cleared the active resize lease")
+	}
+	concurrent, err := secondManager.Attach(context.Background(), "recover-active-resize-1", true)
+	if concurrent != nil {
+		_ = concurrent.Close()
+	}
+	if !errors.Is(err, terminal.ErrConflict) {
+		close(raw.resizeRelease)
+		t.Fatalf("concurrent Attach() error = %v, want ErrConflict", err)
+	}
+
+	close(raw.resizeRelease)
+	if err := <-resizeResult; err != nil {
+		t.Fatal(err)
+	}
+	if err := secondManager.Recover(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 
