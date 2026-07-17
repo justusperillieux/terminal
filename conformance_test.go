@@ -21,18 +21,51 @@ import (
 const liTtermHelperEnvironment = "GO_TERMINAL_LITTERM_HELPER"
 
 func TestDependencyBoundary(t *testing.T) {
-	command := exec.Command("go", "list", "-deps", "./...")
+	command := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./...")
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go list -deps ./...: %v\n%s", err, output)
 	}
 
-	dependencies := string(output)
-	for _, forbidden := range []string{"/grid", "go-auth", "go-cache", "go-resources"} {
-		if strings.Contains(dependencies, forbidden) {
-			t.Errorf("dependency graph contains forbidden boundary %q", forbidden)
+	for _, dependency := range strings.Fields(string(output)) {
+		if forbiddenDependency(dependency) {
+			t.Errorf("dependency graph contains forbidden import %q", dependency)
 		}
 	}
+}
+
+func TestForbiddenDependency(t *testing.T) {
+	for _, test := range []struct {
+		path      string
+		forbidden bool
+	}{
+		{path: "github.com/justusschock/go-grid/session", forbidden: true},
+		{path: "github.com/justusschock/grid", forbidden: true},
+		{path: "github.com/justusschock/go-cache/store", forbidden: true},
+		{path: "github.com/justusschock/go-auth", forbidden: true},
+		{path: "github.com/justusschock/go-resources/handoff", forbidden: true},
+		{path: "github.com/justusschock/go-lifecycle/handoff"},
+		{path: "github.com/example/grid-independent"},
+	} {
+		if got := forbiddenDependency(test.path); got != test.forbidden {
+			t.Errorf("forbiddenDependency(%q) = %t, want %t", test.path, got, test.forbidden)
+		}
+	}
+}
+
+func forbiddenDependency(path string) bool {
+	for _, root := range []string{
+		"github.com/justusschock/grid",
+		"github.com/justusschock/go-grid",
+		"github.com/justusschock/go-auth",
+		"github.com/justusschock/go-cache",
+		"github.com/justusschock/go-resources",
+	} {
+		if path == root || strings.HasPrefix(path, root+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
@@ -54,6 +87,44 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 			t.Errorf("README is missing %q", required)
 		}
 	}
+
+	example, err := readmeGoExample(readme, "## Local PTY reconnect example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.MkdirTemp(".", "readme-example-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	if err := os.WriteFile(filepath.Join(directory, "main.go"), []byte(example), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("go", "run", "./"+filepath.Base(directory))
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run README example: %v\n%s", err, output)
+	}
+	if got := strings.TrimSpace(string(output)); got != "detached term-1" {
+		t.Fatalf("README example output = %q", got)
+	}
+}
+
+func readmeGoExample(readme, heading string) (string, error) {
+	start := strings.Index(readme, heading)
+	if start < 0 {
+		return "", fmt.Errorf("README is missing heading %q", heading)
+	}
+	fence := strings.Index(readme[start:], "```go\n")
+	if fence < 0 {
+		return "", fmt.Errorf("README section %q has no Go block", heading)
+	}
+	start += fence + len("```go\n")
+	end := strings.Index(readme[start:], "\n```")
+	if end < 0 {
+		return "", fmt.Errorf("README section %q has an unterminated Go block", heading)
+	}
+	return readme[start : start+end], nil
 }
 
 func TestLiTtermReconnectsAcrossBackendInstances(t *testing.T) {
