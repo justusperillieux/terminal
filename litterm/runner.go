@@ -45,6 +45,16 @@ type Resizer interface {
 	Resize(context.Context, terminal.Size) error
 }
 
+func cleanupStartedProcess(process Process) {
+	waited := make(chan struct{})
+	go func() {
+		_ = process.Wait()
+		close(waited)
+	}()
+	_ = process.Close()
+	<-waited
+}
+
 type execRunner struct{}
 
 func (execRunner) Run(ctx context.Context, invocation Invocation, maxOutput int64) ([]byte, error) {

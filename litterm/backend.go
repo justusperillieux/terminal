@@ -294,11 +294,11 @@ func (backend *Backend) Attach(ctx context.Context, id terminal.SessionID, readO
 	stdin := process.Stdin()
 	stdout := process.Stdout()
 	if interfaceIsNil(stdin) || interfaceIsNil(stdout) {
-		_ = process.Close()
+		cleanupStartedProcess(process)
 		return nil, invalidOptionsError()
 	}
 	if err := context.Cause(ctx); err != nil {
-		_ = process.Close()
+		cleanupStartedProcess(process)
 		return nil, err
 	}
 
