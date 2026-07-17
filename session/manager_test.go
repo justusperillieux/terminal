@@ -305,6 +305,59 @@ func TestResizePersistsOnlyTheCurrentAttachmentGeneration(t *testing.T) {
 	}
 }
 
+func TestResizeLeaseFencesConcurrentAttachAcrossManagers(t *testing.T) {
+	t.Parallel()
+
+	firstManager, sessions, backend := startedManager(t, "resize-fence-1")
+	attachment, err := firstManager.Attach(context.Background(), "resize-fence-1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.mu.Lock()
+	raw := backend.attached["resize-fence-1"][0]
+	raw.resizeEntered = make(chan struct{})
+	raw.resizeRelease = make(chan struct{})
+	backend.mu.Unlock()
+
+	secondManager, err := session.NewManager(session.Options{
+		Store: sessions, LifecycleStore: lifecyclememory.NewStore(),
+		Backends: []terminal.Backend{backend}, Clock: fixedClock(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSize := terminal.Size{Rows: 45, Columns: 132}
+	resizeResult := make(chan error, 1)
+	go func() {
+		resizeResult <- firstManager.Resize(context.Background(), "resize-fence-1", attachment.Epoch(), wantSize)
+	}()
+	select {
+	case <-raw.resizeEntered:
+	case <-time.After(time.Second):
+		t.Fatal("Resize() did not reach the backend")
+	}
+
+	concurrent, err := secondManager.Attach(context.Background(), "resize-fence-1", true)
+	if concurrent != nil {
+		_ = concurrent.Close()
+	}
+	if !errors.Is(err, terminal.ErrConflict) {
+		close(raw.resizeRelease)
+		t.Fatalf("concurrent Attach() error = %v, want ErrConflict", err)
+	}
+	close(raw.resizeRelease)
+	if err := <-resizeResult; err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), "resize-fence-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.AttachEpoch != attachment.Epoch() || current.Spec.Size != wantSize {
+		t.Fatalf("stored session = %#v, want fenced resize at epoch %d", current, attachment.Epoch())
+	}
+}
+
 func TestKillPersistsStoppingBeforeBackendEffectAndExitedAfterAbsence(t *testing.T) {
 	t.Parallel()
 

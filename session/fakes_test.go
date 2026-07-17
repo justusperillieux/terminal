@@ -174,10 +174,13 @@ type fakeAttachment struct {
 	readOnly bool
 	done     chan terminal.Exit
 
-	mu       sync.Mutex
-	closed   bool
-	closeN   int
-	lastSize terminal.Size
+	mu            sync.Mutex
+	closed        bool
+	closeN        int
+	lastSize      terminal.Size
+	resizeEntered chan struct{}
+	resizeRelease chan struct{}
+	resizeOnce    sync.Once
 }
 
 func (*fakeAttachment) Read([]byte) (int, error) {
@@ -210,6 +213,18 @@ func (attachment *fakeAttachment) Resize(ctx context.Context, size terminal.Size
 	}
 	if attachment.readOnly {
 		return terminal.ErrUnsupported
+	}
+	attachment.resizeOnce.Do(func() {
+		if attachment.resizeEntered != nil {
+			close(attachment.resizeEntered)
+		}
+	})
+	if attachment.resizeRelease != nil {
+		select {
+		case <-attachment.resizeRelease:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	attachment.lastSize = size
 	return nil

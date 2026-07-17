@@ -167,6 +167,31 @@ func TestRecoverHonorsCancellationBeforeMutation(t *testing.T) {
 	}
 }
 
+func TestRecoverClearsInterruptedResizeLease(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, _ := startedManager(t, "recover-resize-lease-1")
+	current, err := sessions.Get(context.Background(), "recover-resize-lease-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.ResizeLease = current.Version + 1
+	if _, err := sessions.CompareAndSwap(context.Background(), current, current.Version); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	current, err = sessions.Get(context.Background(), "recover-resize-lease-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.ResizeLease != 0 {
+		t.Fatalf("ResizeLease = %d, want cleared", current.ResizeLease)
+	}
+}
+
 func TestRecoverMarksSessionWithUnavailableBackendFailed(t *testing.T) {
 	t.Parallel()
 
