@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,11 +16,12 @@ import (
 )
 
 func validSpec() terminal.Spec {
+	command, directory := nativeAbsolutePaths()
 	return terminal.Spec{
 		ID:        "term-1",
 		Owner:     "owner-1",
-		Command:   "/bin/sh",
-		Directory: "/tmp",
+		Command:   command,
+		Directory: directory,
 		Args:      []string{"-c", "printf ok"},
 		Env:       map[string]string{"LANG": "C"},
 		Size:      terminal.Size{Rows: 24, Columns: 80},
@@ -53,6 +56,13 @@ func TestSpecValidateRejectsMalformedValues(t *testing.T) {
 		{name: "environment name with NUL", mutate: func(spec *terminal.Spec) { spec.Env = map[string]string{"A\x00B": "value"} }, want: terminal.ErrInvalidSpec},
 		{name: "environment value with NUL", mutate: func(spec *terminal.Spec) { spec.Env = map[string]string{"A": "bad\x00value"} }, want: terminal.ErrInvalidSpec},
 		{name: "empty backend", mutate: func(spec *terminal.Spec) { spec.Backend = "" }, want: terminal.ErrInvalidSpec},
+		{name: "invalid UTF-8 owner", mutate: func(spec *terminal.Spec) { spec.Owner = string([]byte{'o', 0xff}) }, want: terminal.ErrInvalidSpec},
+		{name: "invalid UTF-8 backend", mutate: func(spec *terminal.Spec) { spec.Backend = string([]byte{'b', 0xff}) }, want: terminal.ErrInvalidSpec},
+		{name: "invalid UTF-8 command", mutate: func(spec *terminal.Spec) { spec.Command = string([]byte{'/', 0xff}) }, want: terminal.ErrInvalidSpec},
+		{name: "invalid UTF-8 directory", mutate: func(spec *terminal.Spec) { spec.Directory = string([]byte{'/', 0xff}) }, want: terminal.ErrInvalidSpec},
+		{name: "invalid UTF-8 argument", mutate: func(spec *terminal.Spec) { spec.Args = []string{string([]byte{'a', 0xff})} }, want: terminal.ErrInvalidSpec},
+		{name: "invalid UTF-8 environment name", mutate: func(spec *terminal.Spec) { spec.Env = map[string]string{string([]byte{'A', 0xff}): "value"} }, want: terminal.ErrInvalidSpec},
+		{name: "invalid UTF-8 environment value", mutate: func(spec *terminal.Spec) { spec.Env = map[string]string{"A": string([]byte{'v', 0xff})} }, want: terminal.ErrInvalidSpec},
 		{name: "zero rows", mutate: func(spec *terminal.Spec) { spec.Size.Rows = 0 }, want: terminal.ErrInvalidSize},
 		{name: "zero columns", mutate: func(spec *terminal.Spec) { spec.Size.Columns = 0 }, want: terminal.ErrInvalidSize},
 		{name: "too many rows", mutate: func(spec *terminal.Spec) { spec.Size.Rows = 4097 }, want: terminal.ErrInvalidSize},
@@ -70,6 +80,32 @@ func TestSpecValidateRejectsMalformedValues(t *testing.T) {
 	}
 }
 
+func TestSpecValidateAcceptsPortableAbsolutePathFlavors(t *testing.T) {
+	for _, paths := range [][2]string{
+		{"/usr/bin/sh", "/var/tmp"},
+		{`C:\Windows\System32\cmd.exe`, `C:\Windows`},
+		{`D:/tools/shell.exe`, `D:/work`},
+		{`\\server\share\shell.exe`, `\\server\share\work`},
+	} {
+		spec := validSpec()
+		spec.Command = paths[0]
+		spec.Directory = paths[1]
+		if err := spec.Validate(); err != nil {
+			t.Fatalf("Validate(%q, %q) error = %v", paths[0], paths[1], err)
+		}
+	}
+}
+
+func TestSpecValidateRejectsNonAbsolutePathFlavors(t *testing.T) {
+	for _, value := range []string{"shell", `C:shell.exe`, `\rooted-on-current-drive`, `\\server`} {
+		spec := validSpec()
+		spec.Command = value
+		if err := spec.Validate(); !errors.Is(err, terminal.ErrInvalidSpec) {
+			t.Fatalf("Validate(command %q) error = %v, want ErrInvalidSpec", value, err)
+		}
+	}
+}
+
 func TestSessionIDBoundary(t *testing.T) {
 	valid := terminal.SessionID(strings.Repeat("a", 128))
 	if err := valid.Validate(); err != nil {
@@ -77,6 +113,19 @@ func TestSessionIDBoundary(t *testing.T) {
 	}
 	if err := terminal.SessionID(string(valid) + "8").Validate(); !errors.Is(err, terminal.ErrInvalidSpec) {
 		t.Fatalf("129-byte ID error = %v, want ErrInvalidSpec", err)
+	}
+}
+
+func TestSessionIDGrammar(t *testing.T) {
+	for _, value := range []terminal.SessionID{"a", "A._-09", "9-name.with_parts"} {
+		if err := value.Validate(); err != nil {
+			t.Fatalf("Validate(%q) error = %v", value, err)
+		}
+	}
+	for _, value := range []terminal.SessionID{".leading", "_leading", "-leading", "has space", "path/name", "é"} {
+		if err := value.Validate(); !errors.Is(err, terminal.ErrInvalidSpec) {
+			t.Fatalf("Validate(%q) error = %v, want ErrInvalidSpec", value, err)
+		}
 	}
 }
 
@@ -139,6 +188,66 @@ func TestSessionStateAndExitJSONRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round trip = %#v, want %#v", got, want)
 	}
+}
+
+func TestSessionJSONSchema(t *testing.T) {
+	now := time.Date(2026, 7, 17, 12, 0, 0, 0, time.UTC)
+	session := terminal.Session{
+		ID:          "term-1",
+		Version:     3,
+		Owner:       "owner-1",
+		Backend:     "pty",
+		Locator:     "local:42",
+		Spec:        validSpec(),
+		State:       terminal.StateExited,
+		PID:         42,
+		AttachEpoch: 2,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		Exit:        &terminal.Exit{Code: 7, Signal: "TERM", At: now, Err: "failed"},
+	}
+	session.Spec.Size.PixelWidth = 640
+	session.Spec.Size.PixelHeight = 480
+	encoded, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSONKeys(t, encoded, []string{"attach_epoch", "backend", "created_at", "exit", "id", "locator", "owner", "pid", "spec", "state", "updated_at", "version"})
+
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &root); err != nil {
+		t.Fatal(err)
+	}
+	assertJSONKeys(t, root["spec"], []string{"args", "backend", "command", "directory", "env", "id", "owner", "size"})
+	var spec map[string]json.RawMessage
+	if err := json.Unmarshal(root["spec"], &spec); err != nil {
+		t.Fatal(err)
+	}
+	assertJSONKeys(t, spec["size"], []string{"columns", "pixel_height", "pixel_width", "rows"})
+	assertJSONKeys(t, root["exit"], []string{"at", "code", "error", "signal"})
+}
+
+func assertJSONKeys(t *testing.T, encoded []byte, want []string) {
+	t.Helper()
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &object); err != nil {
+		t.Fatalf("Unmarshal(%s) error = %v", encoded, err)
+	}
+	got := make([]string, 0, len(object))
+	for key := range object {
+		got = append(got, key)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("JSON keys = %v, want %v; JSON=%s", got, want, encoded)
+	}
+}
+
+func nativeAbsolutePaths() (string, string) {
+	if runtime.GOOS == "windows" {
+		return `C:\Windows\System32\cmd.exe`, `C:\Windows`
+	}
+	return "/bin/sh", "/tmp"
 }
 
 type compileAttachment interface {
