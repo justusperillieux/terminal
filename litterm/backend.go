@@ -81,14 +81,17 @@ type attachment struct {
 	stdout   io.ReadCloser
 	readOnly bool
 
-	done     chan terminal.Exit
-	doneOnce sync.Once
-	exited   chan struct{}
-	closed   chan struct{}
-	close    sync.Once
-	released sync.Once
-	client   chan struct{}
-	clientMu sync.Once
+	done      chan terminal.Exit
+	doneOnce  sync.Once
+	exited    chan struct{}
+	closed    chan struct{}
+	close     sync.Once
+	closeErr  error
+	releaseMu sync.Mutex
+	closing   bool
+	released  sync.Once
+	client    chan struct{}
+	clientMu  sync.Once
 }
 
 // New validates options and constructs a LiTterm backend. A nil Runner uses the
@@ -681,11 +684,20 @@ func (client *attachment) Resize(ctx context.Context, size terminal.Size) error 
 
 func (client *attachment) Close() error {
 	client.close.Do(func() {
+		client.releaseMu.Lock()
+		client.closing = true
 		close(client.closed)
-		client.release()
-		_ = client.process.Close()
+		client.releaseMu.Unlock()
+
+		closeErr := client.process.Close()
+
+		client.releaseMu.Lock()
+		client.closeErr = closeErr
+		client.closing = false
+		client.released.Do(func() { client.backend.release(client) })
+		client.releaseMu.Unlock()
 	})
-	return nil
+	return client.closeErr
 }
 
 func (client *attachment) Done() <-chan terminal.Exit {
@@ -699,6 +711,11 @@ func (client *attachment) wait() {
 }
 
 func (client *attachment) release() {
+	client.releaseMu.Lock()
+	defer client.releaseMu.Unlock()
+	if client.closing {
+		return
+	}
 	client.released.Do(func() { client.backend.release(client) })
 }
 
