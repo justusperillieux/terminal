@@ -28,6 +28,9 @@ func (manager *Manager) Recover(ctx context.Context) error {
 		if err := context.Cause(ctx); err != nil {
 			return err
 		}
+		if current.State == terminal.StateExited || current.State == terminal.StateFailed {
+			continue
+		}
 		current, err = manager.clearResizeLease(ctx, current.ID)
 		if err != nil {
 			return err
@@ -43,8 +46,6 @@ func (manager *Manager) Recover(ctx context.Context) error {
 			} else {
 				err = manager.Kill(ctx, current.ID)
 			}
-		case terminal.StateExited, terminal.StateFailed:
-			continue
 		default:
 			err = terminal.ErrInvalidSpec
 		}
