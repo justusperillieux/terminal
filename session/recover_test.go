@@ -314,6 +314,45 @@ func TestRecoverDoesNotClearActiveResizeLeaseAcrossManagers(t *testing.T) {
 	}
 }
 
+func TestRecoverSkipsTerminalSessionsBeforeResizeOwnership(t *testing.T) {
+	sessions := terminalstore.NewMemory()
+	lifecycles := lifecyclememory.NewStore()
+	backend := newFakeBackend("fake")
+	manager, err := session.NewManager(session.Options{
+		Store: sessions, LifecycleStore: lifecycles,
+		Backends: []terminal.Backend{backend}, Clock: fixedClock(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(context.Background(), validSpec("recover-terminal-1", "fake")); err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), "recover-terminal-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.State = terminal.StateExited
+	current.ResizeLease = current.Version
+	current.Exit = &terminal.Exit{Code: 0, At: fixedTime()}
+	if _, err := sessions.CompareAndSwap(context.Background(), current, current.Version); err != nil {
+		t.Fatal(err)
+	}
+	ownership, err := lifecycles.Acquire(context.Background(), "terminal/recover-terminal-1/resize")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := ownership.Release(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	if err := manager.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRecoverMarksSessionWithUnavailableBackendFailed(t *testing.T) {
 	t.Parallel()
 
