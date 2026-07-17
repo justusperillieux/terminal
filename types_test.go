@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,7 +71,7 @@ func TestSpecValidateRejectsMalformedValues(t *testing.T) {
 }
 
 func TestSessionIDBoundary(t *testing.T) {
-	valid := terminal.SessionID("a234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567")
+	valid := terminal.SessionID(strings.Repeat("a", 128))
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("128-byte ID rejected: %v", err)
 	}

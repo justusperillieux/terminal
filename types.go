@@ -1,0 +1,142 @@
+package terminal
+
+import (
+	"maps"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+const maximumTerminalDimension = 4096
+
+var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// SessionID identifies one terminal session within a backend.
+type SessionID string
+
+// Validate verifies that the ID is safe to pass through supported backend
+// naming boundaries.
+func (id SessionID) Validate() error {
+	if !sessionIDPattern.MatchString(string(id)) {
+		return ErrInvalidSpec
+	}
+	return nil
+}
+
+// State is the durable lifecycle state of a terminal session.
+type State string
+
+const (
+	StateStarting State = "starting"
+	StateRunning  State = "running"
+	StateDetached State = "detached"
+	StateExited   State = "exited"
+	StateFailed   State = "failed"
+)
+
+// Size describes a terminal's character-cell and optional pixel dimensions.
+type Size struct {
+	Rows        uint16 `json:"rows"`
+	Columns     uint16 `json:"columns"`
+	PixelWidth  uint16 `json:"pixel_width,omitempty"`
+	PixelHeight uint16 `json:"pixel_height,omitempty"`
+}
+
+// Validate verifies the supported character-cell bounds. Pixel dimensions are
+// optional metadata and span the complete uint16 range.
+func (size Size) Validate() error {
+	if size.Rows < 1 || size.Rows > maximumTerminalDimension ||
+		size.Columns < 1 || size.Columns > maximumTerminalDimension {
+		return ErrInvalidSize
+	}
+	return nil
+}
+
+// Spec describes a terminal process and its initial dimensions.
+type Spec struct {
+	ID        SessionID         `json:"id"`
+	Owner     string            `json:"owner"`
+	Command   string            `json:"command"`
+	Directory string            `json:"directory"`
+	Args      []string          `json:"args,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Size      Size              `json:"size"`
+	Backend   string            `json:"backend"`
+}
+
+// Validate verifies portable identity, process, environment, and size
+// constraints.
+func (spec Spec) Validate() error {
+	if err := spec.ID.Validate(); err != nil {
+		return ErrInvalidSpec
+	}
+	if invalidText(spec.Owner) || invalidText(spec.Backend) {
+		return ErrInvalidSpec
+	}
+	if !filepath.IsAbs(spec.Command) || strings.ContainsRune(spec.Command, '\x00') {
+		return ErrInvalidSpec
+	}
+	if !filepath.IsAbs(spec.Directory) || strings.ContainsRune(spec.Directory, '\x00') {
+		return ErrInvalidSpec
+	}
+	for _, argument := range spec.Args {
+		if strings.ContainsRune(argument, '\x00') {
+			return ErrInvalidSpec
+		}
+	}
+	for name, value := range spec.Env {
+		if invalidText(name) || strings.ContainsRune(name, '=') || strings.ContainsRune(value, '\x00') {
+			return ErrInvalidSpec
+		}
+	}
+	return spec.Size.Validate()
+}
+
+// Clone returns a value with independently owned argument and environment
+// collections.
+func (spec Spec) Clone() Spec {
+	spec.Args = slices.Clone(spec.Args)
+	spec.Env = maps.Clone(spec.Env)
+	return spec
+}
+
+// Exit is the terminal process's final outcome.
+type Exit struct {
+	Code   int       `json:"code"`
+	Signal string    `json:"signal,omitempty"`
+	At     time.Time `json:"at"`
+	Err    string    `json:"error,omitempty"`
+}
+
+// Session is the durable lifecycle record for a terminal session.
+type Session struct {
+	ID          SessionID `json:"id"`
+	Version     uint64    `json:"version"`
+	Owner       string    `json:"owner"`
+	Backend     string    `json:"backend"`
+	Locator     string    `json:"locator,omitempty"`
+	Spec        Spec      `json:"spec"`
+	State       State     `json:"state"`
+	PID         int       `json:"pid,omitempty"`
+	AttachEpoch uint64    `json:"attach_epoch"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Exit        *Exit     `json:"exit,omitempty"`
+}
+
+// Clone returns a session with independently owned spec collections and exit
+// storage.
+func (session Session) Clone() Session {
+	session.Spec = session.Spec.Clone()
+	if session.Exit != nil {
+		exit := *session.Exit
+		session.Exit = &exit
+	}
+	return session
+}
+
+func invalidText(value string) bool {
+	return value == "" || strings.ContainsRune(value, '\x00')
+}
