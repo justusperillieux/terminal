@@ -902,6 +902,120 @@ func TestKillConfirmsAbsenceIsIdempotentAndCompletesSubscribers(t *testing.T) {
 	_ = attachment.Close()
 }
 
+func TestKillInitialAbsenceDoesNotCompleteAttachmentAddedDuringLookup(t *testing.T) {
+	clock := newFakeClock()
+	oldProcess := newFakeProcess()
+	newProcess := newFakeProcess()
+	record := mustRegistry(t, registryRecord{Name: "initial-race", PID: 17, Epoch: 1, CWD: "/", Command: "/bin/sh"})
+	lookupEntered := make(chan struct{})
+	releaseLookup := make(chan struct{})
+	var listCalls atomic.Int32
+	runner := &fakeRunner{processes: []litterm.Process{oldProcess, newProcess}}
+	runner.runHook = func(invocation litterm.Invocation, _ int64) ([]byte, error) {
+		switch invocation.Args[0] {
+		case "-n":
+			return nil, nil
+		case "--json":
+			switch listCalls.Add(1) {
+			case 1:
+				return bytes.Clone(record), nil
+			case 2:
+				close(lookupEntered)
+				<-releaseLookup
+				return []byte(`[]`), nil
+			default:
+				return bytes.Clone(record), nil
+			}
+		default:
+			return nil, errors.New("unexpected invocation")
+		}
+	}
+	backend := newBackend(t, runner, clock)
+	if _, err := backend.Start(context.Background(), testSpec("initial-race")); err != nil {
+		t.Fatal(err)
+	}
+	oldAttachment, err := backend.Attach(context.Background(), "initial-race", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	killResult := make(chan error, 1)
+	go func() { killResult <- backend.Kill(context.Background(), "initial-race") }()
+	select {
+	case <-lookupEntered:
+	case <-time.After(testTimeout):
+		t.Fatal("initial registry lookup did not start")
+	}
+	newAttachment, err := backend.Attach(context.Background(), "initial-race", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(releaseLookup)
+	if err := <-killResult; err != nil {
+		t.Fatalf("Kill = %v", err)
+	}
+	receiveExit(t, oldAttachment.Done())
+	assertNoExit(t, newAttachment.Done())
+	_ = oldAttachment.Close()
+	_ = newAttachment.Close()
+}
+
+func TestKillConfirmedAbsenceDoesNotCompleteAttachmentAddedDuringLookup(t *testing.T) {
+	clock := newFakeClock()
+	oldProcess := newFakeProcess()
+	newProcess := newFakeProcess()
+	record := mustRegistry(t, registryRecord{Name: "confirm-race", PID: 19, Epoch: 1, CWD: "/", Command: "/bin/sh"})
+	lookupEntered := make(chan struct{})
+	releaseLookup := make(chan struct{})
+	var listCalls atomic.Int32
+	runner := &fakeRunner{processes: []litterm.Process{oldProcess, newProcess}}
+	runner.runHook = func(invocation litterm.Invocation, _ int64) ([]byte, error) {
+		switch invocation.Args[0] {
+		case "-n", "-k":
+			return nil, nil
+		case "--json":
+			switch listCalls.Add(1) {
+			case 1, 2:
+				return bytes.Clone(record), nil
+			case 3:
+				close(lookupEntered)
+				<-releaseLookup
+				return []byte(`[]`), nil
+			default:
+				return bytes.Clone(record), nil
+			}
+		default:
+			return nil, errors.New("unexpected invocation")
+		}
+	}
+	backend := newBackend(t, runner, clock)
+	if _, err := backend.Start(context.Background(), testSpec("confirm-race")); err != nil {
+		t.Fatal(err)
+	}
+	oldAttachment, err := backend.Attach(context.Background(), "confirm-race", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	killResult := make(chan error, 1)
+	go func() { killResult <- backend.Kill(context.Background(), "confirm-race") }()
+	select {
+	case <-lookupEntered:
+	case <-time.After(testTimeout):
+		t.Fatal("confirmation registry lookup did not start")
+	}
+	newAttachment, err := backend.Attach(context.Background(), "confirm-race", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(releaseLookup)
+	if err := <-killResult; err != nil {
+		t.Fatalf("Kill = %v", err)
+	}
+	receiveExit(t, oldAttachment.Done())
+	assertNoExit(t, newAttachment.Done())
+	_ = oldAttachment.Close()
+	_ = newAttachment.Close()
+}
+
 func TestInspectSignalContextsAndErrorsAreSafe(t *testing.T) {
 	secret := "raw-secret-token"
 	runner := &fakeRunner{runDefault: runResponse{err: errors.New(secret)}}
