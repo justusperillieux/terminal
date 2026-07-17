@@ -39,7 +39,7 @@ func (manager *Manager) Recover(ctx context.Context) error {
 			err = manager.recoverLive(ctx, current)
 		case terminal.StateStopping:
 			if _, exists := manager.backends[current.Backend]; !exists {
-				err = manager.markRecoveryFailed(ctx, current.ID)
+				err = manager.markRecoveryFailed(ctx, current.ID, terminal.StateStopping)
 			} else {
 				err = manager.Kill(ctx, current.ID)
 			}
@@ -84,7 +84,7 @@ func (manager *Manager) clearResizeLease(
 func (manager *Manager) recoverStarting(ctx context.Context, current terminal.Session) error {
 	backend, exists := manager.backends[current.Backend]
 	if !exists {
-		return manager.markRecoveryFailed(ctx, current.ID)
+		return manager.markRecoveryFailed(ctx, current.ID, terminal.StateStarting)
 	}
 	if _, err := manager.Start(ctx, current.Spec); err == nil {
 		return nil
@@ -103,7 +103,7 @@ func (manager *Manager) recoverStarting(ctx context.Context, current terminal.Se
 	}
 	live, err := backend.Inspect(ctx, current.ID)
 	if errors.Is(err, terminal.ErrNotFound) {
-		return manager.markRecoveryFailed(ctx, current.ID)
+		return manager.markRecoveryFailed(ctx, current.ID, terminal.StateStarting)
 	}
 	if err != nil {
 		return err
@@ -112,7 +112,7 @@ func (manager *Manager) recoverStarting(ctx context.Context, current terminal.Se
 		return err
 	}
 	if live.State != terminal.StateRunning && live.State != terminal.StateDetached {
-		return manager.markRecoveryFailed(ctx, current.ID)
+		return manager.markRecoveryFailed(ctx, current.ID, terminal.StateStarting)
 	}
 	return manager.persistRunning(ctx, current.Spec, live)
 }
@@ -120,11 +120,11 @@ func (manager *Manager) recoverStarting(ctx context.Context, current terminal.Se
 func (manager *Manager) recoverLive(ctx context.Context, current terminal.Session) error {
 	backend, exists := manager.backends[current.Backend]
 	if !exists {
-		return manager.markRecoveryFailed(ctx, current.ID)
+		return manager.markRecoveryFailed(ctx, current.ID, current.State)
 	}
 	live, err := backend.Inspect(ctx, current.ID)
 	if errors.Is(err, terminal.ErrNotFound) {
-		return manager.markRecoveryFailed(ctx, current.ID)
+		return manager.markRecoveryFailed(ctx, current.ID, current.State)
 	}
 	if err != nil {
 		return err
@@ -142,7 +142,11 @@ func (manager *Manager) recoverLive(ctx context.Context, current terminal.Sessio
 	}
 }
 
-func (manager *Manager) markRecoveryFailed(ctx context.Context, id terminal.SessionID) error {
+func (manager *Manager) markRecoveryFailed(
+	ctx context.Context,
+	id terminal.SessionID,
+	expected terminal.State,
+) error {
 	for range maximumCASAttempts {
 		current, err := manager.store.Get(ctx, id)
 		if err != nil {
@@ -151,11 +155,15 @@ func (manager *Manager) markRecoveryFailed(ctx context.Context, id terminal.Sess
 		if current.State == terminal.StateExited || current.State == terminal.StateFailed {
 			return nil
 		}
+		if current.State != expected {
+			return nil
+		}
 		now := manager.clock().UTC()
 		failed := current.Clone()
 		failed.State = terminal.StateFailed
 		failed.Locator = ""
 		failed.PID = 0
+		failed.ResizeLease = 0
 		failed.UpdatedAt = now
 		failed.Exit = &terminal.Exit{Code: -1, At: now, Err: "terminal process unavailable"}
 		if _, err := manager.store.CompareAndSwap(ctx, failed, current.Version); err == nil {
