@@ -14,15 +14,18 @@ import (
 type fakeBackend struct {
 	name string
 
-	mu           sync.Mutex
-	sessions     map[terminal.SessionID]terminal.Session
-	startErr     error
-	starts       int
-	kills        int
-	attaches     int
-	onKill       func()
-	retainExited bool
-	attached     map[terminal.SessionID][]*fakeAttachment
+	mu                        sync.Mutex
+	sessions                  map[terminal.SessionID]terminal.Session
+	startErr                  error
+	startErrAfterCreate       error
+	inspectAfterStartErr      error
+	inspectAfterStartFailures int
+	starts                    int
+	kills                     int
+	attaches                  int
+	onKill                    func()
+	retainExited              bool
+	attached                  map[terminal.SessionID][]*fakeAttachment
 }
 
 func newFakeBackend(name string) *fakeBackend {
@@ -63,6 +66,9 @@ func (backend *fakeBackend) Start(ctx context.Context, spec terminal.Spec) (term
 		UpdatedAt: now,
 	}
 	backend.sessions[spec.ID] = started.Clone()
+	if backend.startErrAfterCreate != nil {
+		return terminal.Session{}, backend.startErrAfterCreate
+	}
 	return started, nil
 }
 
@@ -72,6 +78,10 @@ func (backend *fakeBackend) Inspect(ctx context.Context, id terminal.SessionID) 
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
+	if backend.starts > 0 && backend.inspectAfterStartFailures > 0 {
+		backend.inspectAfterStartFailures--
+		return terminal.Session{}, backend.inspectAfterStartErr
+	}
 	current, exists := backend.sessions[id]
 	if !exists {
 		return terminal.Session{}, terminal.ErrNotFound
@@ -226,3 +236,4 @@ func fixedClock() func() time.Time {
 }
 
 var errInjected = errors.New("injected secret backend detail")
+var errInspectInjected = errors.New("injected secret inspection detail")

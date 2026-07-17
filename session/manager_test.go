@@ -116,6 +116,65 @@ func TestStartRollsBackAfterAmbiguousRunningPersistence(t *testing.T) {
 	}
 }
 
+func TestStartAdoptsMatchingProcessAfterPostCreateError(t *testing.T) {
+	t.Parallel()
+
+	backend := newFakeBackend("fake")
+	backend.startErrAfterCreate = errInjected
+	sessions := terminalstore.NewMemory()
+	manager, err := session.NewManager(session.Options{
+		Store: sessions, LifecycleStore: lifecyclememory.NewStore(),
+		Backends: []terminal.Backend{backend}, Clock: fixedClock(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started, err := manager.Start(context.Background(), validSpec("post-create-adopt-1", "fake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.State != terminal.StateRunning || started.PID != 42 {
+		t.Fatalf("Start() = %#v, want adopted running process", started)
+	}
+	starts, kills := backend.counts()
+	if starts != 1 || kills != 0 {
+		t.Fatalf("backend calls = starts %d, kills %d", starts, kills)
+	}
+}
+
+func TestStartRollsBackWhenPostCreateInspectionRemainsAmbiguous(t *testing.T) {
+	t.Parallel()
+
+	backend := newFakeBackend("fake")
+	backend.startErrAfterCreate = errInjected
+	backend.inspectAfterStartErr = errInspectInjected
+	backend.inspectAfterStartFailures = 2
+	sessions := terminalstore.NewMemory()
+	manager, err := session.NewManager(session.Options{
+		Store: sessions, LifecycleStore: lifecyclememory.NewStore(),
+		Backends: []terminal.Backend{backend}, Clock: fixedClock(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := manager.Start(context.Background(), validSpec("post-create-rollback-1", "fake")); err == nil {
+		t.Fatal("Start() unexpectedly succeeded")
+	}
+	stored, err := sessions.Get(context.Background(), "post-create-rollback-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.State != terminal.StateFailed || stored.Locator != "" || stored.PID != 0 {
+		t.Fatalf("stored session = %#v, want sanitized failed state", stored)
+	}
+	starts, kills := backend.counts()
+	if starts != 1 || kills != 1 {
+		t.Fatalf("backend calls = starts %d, kills %d; ambiguous process must be rolled back", starts, kills)
+	}
+}
+
 func TestAttachCloseUsesGenerationToProtectNewerAttachment(t *testing.T) {
 	t.Parallel()
 
