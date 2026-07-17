@@ -91,30 +91,39 @@ func (manager *Manager) Start(ctx context.Context, spec terminal.Spec) (terminal
 	var live terminal.Session
 	plan, err := NewPlan(Hooks{
 		PersistStarting: func(actionCtx context.Context) error {
-			return manager.persistStarting(actionCtx, ownedSpec)
+			return sanitizeLifecycleError(
+				"terminal start persistence failed",
+				manager.persistStarting(actionCtx, ownedSpec),
+			)
 		},
 		BackendStart: func(actionCtx context.Context) error {
 			started, startErr := ensureBackendStarted(actionCtx, backend, ownedSpec)
 			if startErr == nil {
 				live = started
 			}
-			return startErr
+			return sanitizeLifecycleError("terminal backend start failed", startErr)
 		},
 		PersistRunning: func(actionCtx context.Context) error {
 			if live.ID == "" {
 				inspected, inspectErr := backend.Inspect(actionCtx, ownedSpec.ID)
 				if inspectErr != nil {
-					return inspectErr
+					return sanitizeLifecycleError("terminal running persistence failed", inspectErr)
 				}
 				if inspectErr = validateLiveSession(inspected, ownedSpec); inspectErr != nil {
-					return inspectErr
+					return sanitizeLifecycleError("terminal running persistence failed", inspectErr)
 				}
 				live = inspected
 			}
-			return manager.persistRunning(actionCtx, ownedSpec, live)
+			return sanitizeLifecycleError(
+				"terminal running persistence failed",
+				manager.persistRunning(actionCtx, ownedSpec, live),
+			)
 		},
 		RollbackBackendStart: func(actionCtx context.Context) error {
-			return manager.rollbackBackendStart(actionCtx, backend, ownedSpec)
+			return sanitizeLifecycleError(
+				"terminal backend rollback failed",
+				manager.rollbackBackendStart(actionCtx, backend, ownedSpec),
+			)
 		},
 	})
 	if err != nil {
@@ -710,6 +719,26 @@ func startRunID(id terminal.SessionID) string {
 
 func invalidOption(name string) error {
 	return fmt.Errorf("%w: invalid %s", terminal.ErrInvalidSpec, name)
+}
+
+type lifecycleHookError struct {
+	message string
+	cause   error
+}
+
+func (err lifecycleHookError) Error() string {
+	return err.message
+}
+
+func (err lifecycleHookError) Unwrap() error {
+	return err.cause
+}
+
+func sanitizeLifecycleError(message string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return lifecycleHookError{message: message, cause: err}
 }
 
 func interfaceIsNil(value any) bool {
