@@ -26,16 +26,23 @@ func parseRegistry(output []byte) ([]registryEntry, error) {
 		return nil, invalidRegistryError()
 	}
 	decoder := json.NewDecoder(bytes.NewReader(output))
-	decoder.DisallowUnknownFields()
-	var entries []registryEntry
-	if err := decoder.Decode(&entries); err != nil {
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('[') {
 		return nil, invalidRegistryError()
 	}
-	if entries == nil {
+	entries := make([]registryEntry, 0)
+	for decoder.More() {
+		entry, err := parseRegistryEntry(decoder)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	token, err = decoder.Token()
+	if err != nil || token != json.Delim(']') {
 		return nil, invalidRegistryError()
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return nil, invalidRegistryError()
 	}
 	names := make(map[terminal.SessionID]struct{}, len(entries))
@@ -49,6 +56,69 @@ func parseRegistry(output []byte) ([]registryEntry, error) {
 		names[entry.Name] = struct{}{}
 	}
 	return entries, nil
+}
+
+func parseRegistryEntry(decoder *json.Decoder) (registryEntry, error) {
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return registryEntry{}, invalidRegistryError()
+	}
+	const (
+		nameField uint8 = 1 << iota
+		pidField
+		epochField
+		cwdField
+		commandField
+		allFields = nameField | pidField | epochField | cwdField | commandField
+	)
+	var entry registryEntry
+	var seen uint8
+	for decoder.More() {
+		fieldToken, err := decoder.Token()
+		field, ok := fieldToken.(string)
+		if err != nil || !ok {
+			return registryEntry{}, invalidRegistryError()
+		}
+		var bit uint8
+		var target any
+		switch field {
+		case "name":
+			bit, target = nameField, &entry.Name
+		case "pid":
+			bit, target = pidField, &entry.PID
+		case "epoch":
+			bit, target = epochField, &entry.Epoch
+		case "cwd":
+			bit, target = cwdField, &entry.CWD
+		case "command":
+			bit, target = commandField, &entry.Command
+		default:
+			return registryEntry{}, invalidRegistryError()
+		}
+		if seen&bit != 0 {
+			return registryEntry{}, invalidRegistryError()
+		}
+		if err := decodeRegistryValue(decoder, target); err != nil {
+			return registryEntry{}, err
+		}
+		seen |= bit
+	}
+	token, err = decoder.Token()
+	if err != nil || token != json.Delim('}') || seen != allFields {
+		return registryEntry{}, invalidRegistryError()
+	}
+	return entry, nil
+}
+
+func decodeRegistryValue(decoder *json.Decoder, target any) error {
+	var raw json.RawMessage
+	if err := decoder.Decode(&raw); err != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return invalidRegistryError()
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		return invalidRegistryError()
+	}
+	return nil
 }
 
 func validateRegistryEntry(entry registryEntry) error {
