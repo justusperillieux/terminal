@@ -89,7 +89,7 @@ func TestRecoverResumesStartingAndStoppingSessions(t *testing.T) {
 	}
 }
 
-func TestRecoverReconcilesLiveMetadataWithoutChangingDetachedState(t *testing.T) {
+func TestRecoverRejectsDifferentLiveIncarnationWithoutAdoption(t *testing.T) {
 	t.Parallel()
 
 	manager, sessions, backend := startedManager(t, "live-1")
@@ -109,15 +109,39 @@ func TestRecoverReconcilesLiveMetadataWithoutChangingDetachedState(t *testing.T)
 	backend.sessions["live-1"] = live
 	backend.mu.Unlock()
 
-	if err := manager.Recover(context.Background()); err != nil {
-		t.Fatal(err)
+	if err := manager.Recover(context.Background()); !errors.Is(err, terminal.ErrConflict) {
+		t.Fatalf("Recover() error = %v, want ErrConflict", err)
 	}
 	current, err := sessions.Get(context.Background(), "live-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if current.State != terminal.StateDetached || current.AttachEpoch != 7 || current.Locator != "fake:replacement" || current.PID != 99 {
-		t.Fatalf("live recovery stored %#v", current)
+	if current.State != terminal.StateDetached || current.AttachEpoch != 7 || current.Locator != stored.Locator || current.PID != stored.PID {
+		t.Fatalf("live recovery adopted a different incarnation: %#v", current)
+	}
+}
+
+func TestRecoverPersistsRetainedBackendExitSnapshot(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, backend := startedManager(t, "recover-exited-1")
+	backend.mu.Lock()
+	live := backend.sessions["recover-exited-1"]
+	live.State = terminal.StateExited
+	live.Exit = &terminal.Exit{Code: 9, Signal: "killed", At: fixedTime()}
+	live.UpdatedAt = fixedTime()
+	backend.sessions["recover-exited-1"] = live
+	backend.mu.Unlock()
+
+	if err := manager.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), "recover-exited-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateExited || current.Exit == nil || current.Exit.Code != 9 || current.Exit.Signal != "killed" {
+		t.Fatalf("recovered session = %#v, want retained backend exit", current)
 	}
 }
 

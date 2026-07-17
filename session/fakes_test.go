@@ -14,14 +14,15 @@ import (
 type fakeBackend struct {
 	name string
 
-	mu       sync.Mutex
-	sessions map[terminal.SessionID]terminal.Session
-	startErr error
-	starts   int
-	kills    int
-	attaches int
-	onKill   func()
-	attached map[terminal.SessionID][]*fakeAttachment
+	mu           sync.Mutex
+	sessions     map[terminal.SessionID]terminal.Session
+	startErr     error
+	starts       int
+	kills        int
+	attaches     int
+	onKill       func()
+	retainExited bool
+	attached     map[terminal.SessionID][]*fakeAttachment
 }
 
 func newFakeBackend(name string) *fakeBackend {
@@ -127,6 +128,17 @@ func (backend *fakeBackend) Kill(ctx context.Context, id terminal.SessionID) err
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
+	if backend.retainExited {
+		current, exists := backend.sessions[id]
+		if !exists {
+			return terminal.ErrNotFound
+		}
+		current.State = terminal.StateExited
+		current.UpdatedAt = fixedTime()
+		current.Exit = &terminal.Exit{Code: 137, Signal: "killed", At: fixedTime()}
+		backend.sessions[id] = current
+		return nil
+	}
 	delete(backend.sessions, id)
 	return nil
 }

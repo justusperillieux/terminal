@@ -216,6 +216,73 @@ func TestKillPersistsStoppingBeforeBackendEffectAndExitedAfterAbsence(t *testing
 	}
 }
 
+func TestKillPersistsRetainedBackendExitSnapshot(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, backend := startedManager(t, "kill-retained-1")
+	backend.mu.Lock()
+	backend.retainExited = true
+	backend.mu.Unlock()
+
+	if err := manager.Kill(context.Background(), "kill-retained-1"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), "kill-retained-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateExited || current.Exit == nil || current.Exit.Code != 137 || current.Exit.Signal != "killed" {
+		t.Fatalf("stored session = %#v, want retained backend exit", current)
+	}
+}
+
+func TestStartRejectsExistingBackendSessionWithDifferentFullSpec(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]func(*terminal.Spec){
+		"owner": func(spec *terminal.Spec) { spec.Owner = "different-owner" },
+		"arguments": func(spec *terminal.Spec) {
+			spec.Args = []string{"different-argument"}
+		},
+		"environment": func(spec *terminal.Spec) {
+			spec.Env = map[string]string{"TERM_IDENTITY": "different-value"}
+		},
+	}
+	for name, mutate := range tests {
+		name, mutate := name, mutate
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			backend := newFakeBackend("fake")
+			requested := validSpec(terminal.SessionID("identity-"+name), "fake")
+			requested.Args = []string{"requested-argument"}
+			requested.Env = map[string]string{"TERM_IDENTITY": "requested-value"}
+			other := requested.Clone()
+			mutate(&other)
+			backend.sessions[requested.ID] = terminal.Session{
+				ID: requested.ID, Owner: other.Owner, Backend: other.Backend,
+				Locator: "fake:" + string(requested.ID), Spec: other,
+				State: terminal.StateRunning, PID: 42,
+				CreatedAt: fixedTime(), UpdatedAt: fixedTime(),
+			}
+			manager, err := session.NewManager(session.Options{
+				Store: terminalstore.NewMemory(), LifecycleStore: lifecyclememory.NewStore(),
+				Backends: []terminal.Backend{backend}, Clock: fixedClock(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := manager.Start(context.Background(), requested); !errors.Is(err, terminal.ErrConflict) {
+				t.Fatalf("Start() error = %v, want ErrConflict", err)
+			}
+			starts, kills := backend.counts()
+			if starts != 0 || kills != 0 {
+				t.Fatalf("backend calls = starts %d, kills %d; mismatched process must not be adopted or killed", starts, kills)
+			}
+		})
+	}
+}
+
 func TestAttachmentForwardsAndPersistsProcessExit(t *testing.T) {
 	t.Parallel()
 
