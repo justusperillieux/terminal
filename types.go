@@ -34,6 +34,7 @@ const (
 	StateStarting State = "starting"
 	StateRunning  State = "running"
 	StateDetached State = "detached"
+	StateStopping State = "stopping"
 	StateExited   State = "exited"
 	StateFailed   State = "failed"
 )
@@ -41,7 +42,7 @@ const (
 // Validate verifies that the state is part of the stable terminal lifecycle.
 func (state State) Validate() error {
 	switch state {
-	case StateStarting, StateRunning, StateDetached, StateExited, StateFailed:
+	case StateStarting, StateRunning, StateDetached, StateStopping, StateExited, StateFailed:
 		return nil
 	default:
 		return ErrInvalidSpec
