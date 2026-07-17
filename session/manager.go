@@ -427,7 +427,7 @@ func (manager *Manager) Resize(
 	id terminal.SessionID,
 	epoch uint64,
 	size terminal.Size,
-) error {
+) (resultErr error) {
 	if manager == nil {
 		return invalidOption("manager")
 	}
@@ -444,6 +444,13 @@ func (manager *Manager) Resize(
 	if attachment == nil {
 		return terminal.ErrDetached
 	}
+	ownership, err := manager.lifecycleStore.Acquire(ctx, resizeRunID(id))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, ownership.Release(context.WithoutCancel(ctx)))
+	}()
 	lease, err := manager.acquireResizeLease(ctx, id, epoch)
 	if err != nil {
 		return err
@@ -800,6 +807,10 @@ func (manager *Manager) unregisterAttachment(attachment *Attachment) {
 
 func startRunID(id terminal.SessionID) string {
 	return "terminal/" + string(id) + "/start"
+}
+
+func resizeRunID(id terminal.SessionID) string {
+	return "terminal/" + string(id) + "/resize"
 }
 
 func invalidOption(name string) error {

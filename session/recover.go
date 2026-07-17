@@ -58,7 +58,14 @@ func (manager *Manager) Recover(ctx context.Context) error {
 func (manager *Manager) clearResizeLease(
 	ctx context.Context,
 	id terminal.SessionID,
-) (terminal.Session, error) {
+) (result terminal.Session, resultErr error) {
+	ownership, err := manager.lifecycleStore.Acquire(ctx, resizeRunID(id))
+	if err != nil {
+		return terminal.Session{}, err
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, ownership.Release(context.WithoutCancel(ctx)))
+	}()
 	for range maximumCASAttempts {
 		current, err := manager.store.Get(ctx, id)
 		if err != nil {
