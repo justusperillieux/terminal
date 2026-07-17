@@ -83,6 +83,7 @@ type attachment struct {
 
 	done     chan terminal.Exit
 	doneOnce sync.Once
+	exited   chan struct{}
 	closed   chan struct{}
 	close    sync.Once
 	released sync.Once
@@ -306,6 +307,7 @@ func (backend *Backend) Attach(ctx context.Context, id terminal.SessionID, readO
 		stdout:   stdout,
 		readOnly: readOnly,
 		done:     make(chan terminal.Exit, 1),
+		exited:   make(chan struct{}),
 		closed:   make(chan struct{}),
 		client:   make(chan struct{}),
 	}
@@ -631,7 +633,7 @@ func (client *attachment) Write(data []byte) (int, error) {
 		return 0, terminal.ErrDetached
 	}
 	select {
-	case <-client.done:
+	case <-client.exited:
 		return 0, terminal.ErrExited
 	default:
 	}
@@ -641,7 +643,7 @@ func (client *attachment) Write(data []byte) (int, error) {
 			return count, terminal.ErrDetached
 		}
 		select {
-		case <-client.done:
+		case <-client.exited:
 			return count, terminal.ErrExited
 		default:
 		}
@@ -663,7 +665,7 @@ func (client *attachment) Resize(ctx context.Context, size terminal.Size) error 
 		return err
 	}
 	select {
-	case <-client.done:
+	case <-client.exited:
 		return terminal.ErrExited
 	default:
 	}
@@ -676,7 +678,7 @@ func (client *attachment) Resize(ctx context.Context, size terminal.Size) error 
 			return terminal.ErrDetached
 		}
 		select {
-		case <-client.done:
+		case <-client.exited:
 			return terminal.ErrExited
 		default:
 		}
@@ -710,6 +712,7 @@ func (client *attachment) release() {
 
 func (client *attachment) complete(exit terminal.Exit) {
 	client.doneOnce.Do(func() {
+		close(client.exited)
 		client.done <- exit
 		close(client.done)
 	})
