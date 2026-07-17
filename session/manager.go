@@ -513,10 +513,34 @@ func (manager *Manager) persistAttached(ctx context.Context, id terminal.Session
 			return stored, nil
 		}
 		if !errors.Is(err, terminal.ErrConflict) {
-			return terminal.Session{}, err
+			committed, reconcileErr := manager.reconcileAttachedCommit(
+				context.WithoutCancel(ctx),
+				updated,
+				current.Version+1,
+			)
+			if reconcileErr == nil {
+				return committed, nil
+			}
+			return terminal.Session{}, errors.Join(err, reconcileErr)
 		}
 	}
 	return terminal.Session{}, terminal.ErrConflict
+}
+
+func (manager *Manager) reconcileAttachedCommit(
+	ctx context.Context,
+	expected terminal.Session,
+	expectedVersion uint64,
+) (terminal.Session, error) {
+	current, err := manager.store.Get(ctx, expected.ID)
+	if err != nil {
+		return terminal.Session{}, err
+	}
+	expected.Version = expectedVersion
+	if !reflect.DeepEqual(current, expected) {
+		return terminal.Session{}, terminal.ErrConflict
+	}
+	return current, nil
 }
 
 func (manager *Manager) persistDetached(ctx context.Context, id terminal.SessionID, epoch uint64) error {
