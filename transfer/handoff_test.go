@@ -115,7 +115,7 @@ func handoffSession() terminal.Session {
 	spec := terminal.Spec{
 		ID: "term-1", Owner: "owner", Backend: "litterm",
 		Command: "/bin/sh", Directory: "/tmp", Args: []string{"-l"},
-		Env: map[string]string{"API_TOKEN": "must-not-transfer"},
+		Env:  map[string]string{"API_TOKEN": "must-not-transfer"},
 		Size: terminal.Size{Rows: 24, Columns: 80},
 	}
 	return terminal.Session{

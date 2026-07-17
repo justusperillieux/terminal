@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GOPRIVATE: github.com/justusschock/go-*
+  GONOSUMDB: github.com/justusschock/go-*
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.22.x", "1.23.x", "1.24.x", "1.25.x", "1.26.x"]
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Configure private modules
+        env:
+          GO_MODULES_TOKEN: ${{ secrets.GO_MODULES_TOKEN }}
+        run: |
+          test -n "${GO_MODULES_TOKEN}"
+          git config --global url."https://x-access-token:${GO_MODULES_TOKEN}@github.com/".insteadOf "https://github.com/"
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+
+      - name: Download modules
+        run: go mod download
+
+      - name: Verify modules
+        run: go mod verify
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test with race detection
+        run: go test -race -count=1 ./...
+
+      - name: Cross-compile Windows packages
+        if: matrix.go == '1.26.x'
+        run: GOOS=windows GOARCH=amd64 go test -exec=true ./... -run '^$'
+
+      - name: Install pre-commit
+        if: matrix.go == '1.26.x'
+        run: python3 -m pip install pre-commit
+
+      - name: Run repository hooks
+        if: matrix.go == '1.26.x'
+        run: pre-commit run --all-files
+
+      - name: Remove private module credentials
+        if: always()
+        env:
+          GO_MODULES_TOKEN: ${{ secrets.GO_MODULES_TOKEN }}
+        run: git config --global --unset-all "url.https://x-access-token:${GO_MODULES_TOKEN}@github.com/.insteadOf" || true

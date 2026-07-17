@@ -1,5 +1,6 @@
 github.com/creack/pty v1.1.24 h1:bJrF4RRfyJnbTJqzRLHzcGaZK1NeM5kTC9jGgovnR1s=
 github.com/creack/pty v1.1.24/go.mod h1:08sCNb52WyoAwi2QDyzUCTgcvVFhUzewun7wtTfvcwE=
-github.com/justusschock/go-concurrency v0.1.0 h1:fc+Gldg1jVimoEEnC6lw3U4bgBU9IgN4qFzzuVaVzyU=
-github.com/justusschock/go-concurrency v0.1.0/go.mod h1:Z6zdzwTP9zox+gYLvaY/f3gsnGJKEy+GqO2w9l3wBaU=
-github.com/justusschock/go-lifecycle v0.1.0/go.mod h1:psNBDPYtdNjps4FsPVX6ch+leXztkD7zRkv0cKv2m8w=
+github.com/justusschock/go-concurrency v0.2.0 h1:cA+hFDK4nW5o3MkNSDfSVAKFdohDtjqjc3Dfq1yt5kQ=
+github.com/justusschock/go-concurrency v0.2.0/go.mod h1:mlyzGk0mRK7T9f1MgeCqtSbWdltxvR8b41GOdGpDEak=
+github.com/justusschock/go-lifecycle v0.2.0 h1:3hCn39gyLrO8LPwiPe0uM0jSsSWjHHkRm4M4bKITEh0=
+github.com/justusschock/go-lifecycle v0.2.0/go.mod h1:wwvVMYP6BNJQJ/owowZVtXFvZUq+2vXsE3AwnGL4TKU=

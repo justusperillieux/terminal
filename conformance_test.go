@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -92,11 +93,7 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	directory, err := os.MkdirTemp(".", "readme-example-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(directory)
+	directory := t.TempDir()
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -108,10 +105,16 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 	if strings.HasPrefix(absoluteDirectory, root+string(os.PathSeparator)) {
 		t.Fatalf("README example directory %q is inside the module", absoluteDirectory)
 	}
+	module := "module readme-example\n\ngo 1.22\n\nrequire github.com/justusschock/go-terminal v0.0.0\n\nreplace github.com/justusschock/go-terminal => " + strconv.Quote(root) + "\n"
+	if err := os.WriteFile(filepath.Join(directory, "go.mod"), []byte(module), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(directory, "main.go"), []byte(example), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command("go", "run", "./"+filepath.Base(directory))
+	command := exec.Command("go", "run", "-mod=mod", ".")
+	command.Dir = directory
+	command.Env = append(os.Environ(), "GOWORK=off")
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("run README example: %v\n%s", err, output)
