@@ -3,6 +3,7 @@ package session_test
 import (
 	"context"
 	"errors"
+	"io"
 	"sort"
 	"sync"
 	"time"
@@ -18,10 +19,17 @@ type fakeBackend struct {
 	startErr error
 	starts   int
 	kills    int
+	attaches int
+	onKill   func()
+	attached map[terminal.SessionID][]*fakeAttachment
 }
 
 func newFakeBackend(name string) *fakeBackend {
-	return &fakeBackend{name: name, sessions: make(map[terminal.SessionID]terminal.Session)}
+	return &fakeBackend{
+		name:     name,
+		sessions: make(map[terminal.SessionID]terminal.Session),
+		attached: make(map[terminal.SessionID][]*fakeAttachment),
+	}
 }
 
 func (backend *fakeBackend) Name() string {
@@ -84,8 +92,22 @@ func (backend *fakeBackend) List(ctx context.Context) ([]terminal.Session, error
 	return sessions, nil
 }
 
-func (*fakeBackend) Attach(context.Context, terminal.SessionID, bool) (terminal.Attachment, error) {
-	return nil, terminal.ErrUnsupported
+func (backend *fakeBackend) Attach(ctx context.Context, id terminal.SessionID, readOnly bool) (terminal.Attachment, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if _, exists := backend.sessions[id]; !exists {
+		return nil, terminal.ErrNotFound
+	}
+	attachment := &fakeAttachment{
+		readOnly: readOnly,
+		done:     make(chan terminal.Exit, 1),
+	}
+	backend.attaches++
+	backend.attached[id] = append(backend.attached[id], attachment)
+	return attachment, nil
 }
 
 func (*fakeBackend) Signal(context.Context, terminal.SessionID, string) error {
@@ -97,8 +119,14 @@ func (backend *fakeBackend) Kill(ctx context.Context, id terminal.SessionID) err
 		return err
 	}
 	backend.mu.Lock()
-	defer backend.mu.Unlock()
 	backend.kills++
+	onKill := backend.onKill
+	backend.mu.Unlock()
+	if onKill != nil {
+		onKill()
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
 	delete(backend.sessions, id)
 	return nil
 }
@@ -107,6 +135,63 @@ func (backend *fakeBackend) counts() (starts, kills int) {
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
 	return backend.starts, backend.kills
+}
+
+type fakeAttachment struct {
+	readOnly bool
+	done     chan terminal.Exit
+
+	mu       sync.Mutex
+	closed   bool
+	closeN   int
+	lastSize terminal.Size
+}
+
+func (*fakeAttachment) Read([]byte) (int, error) {
+	return 0, io.EOF
+}
+
+func (attachment *fakeAttachment) Write(value []byte) (int, error) {
+	attachment.mu.Lock()
+	defer attachment.mu.Unlock()
+	if attachment.closed {
+		return 0, io.ErrClosedPipe
+	}
+	if attachment.readOnly {
+		return 0, terminal.ErrUnsupported
+	}
+	return len(value), nil
+}
+
+func (attachment *fakeAttachment) Resize(ctx context.Context, size terminal.Size) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := size.Validate(); err != nil {
+		return err
+	}
+	attachment.mu.Lock()
+	defer attachment.mu.Unlock()
+	if attachment.closed {
+		return io.ErrClosedPipe
+	}
+	if attachment.readOnly {
+		return terminal.ErrUnsupported
+	}
+	attachment.lastSize = size
+	return nil
+}
+
+func (attachment *fakeAttachment) Close() error {
+	attachment.mu.Lock()
+	defer attachment.mu.Unlock()
+	attachment.closeN++
+	attachment.closed = true
+	return nil
+}
+
+func (attachment *fakeAttachment) Done() <-chan terminal.Exit {
+	return attachment.done
 }
 
 func fixedTime() time.Time {

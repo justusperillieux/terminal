@@ -115,6 +115,106 @@ func TestStartRollsBackAfterAmbiguousRunningPersistence(t *testing.T) {
 	}
 }
 
+func TestAttachCloseUsesGenerationToProtectNewerAttachment(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, _ := startedManager(t, "attach-1")
+	first, err := manager.Attach(context.Background(), "attach-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := manager.Attach(context.Background(), "attach-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Epoch() != 1 || second.Epoch() != 2 {
+		t.Fatalf("attachment epochs = %d, %d", first.Epoch(), second.Epoch())
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), "attach-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateRunning || current.AttachEpoch != 2 {
+		t.Fatalf("stale close stored %#v", current)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	current, err = sessions.Get(context.Background(), "attach-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateDetached || current.AttachEpoch != 2 {
+		t.Fatalf("latest close stored %#v", current)
+	}
+}
+
+func TestResizePersistsOnlyTheCurrentAttachmentGeneration(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, _ := startedManager(t, "resize-1")
+	attachment, err := manager.Attach(context.Background(), "resize-1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resized := terminal.Size{Rows: 40, Columns: 120}
+	if err := manager.Resize(context.Background(), "resize-1", attachment.Epoch(), resized); err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), "resize-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Spec.Size != resized {
+		t.Fatalf("stored size = %#v, want %#v", current.Spec.Size, resized)
+	}
+	if err := manager.Resize(context.Background(), "resize-1", attachment.Epoch()+1, resized); !errors.Is(err, terminal.ErrDetached) {
+		t.Fatalf("stale Resize() error = %v, want ErrDetached", err)
+	}
+}
+
+func TestKillPersistsStoppingBeforeBackendEffectAndExitedAfterAbsence(t *testing.T) {
+	t.Parallel()
+
+	manager, sessions, backend := startedManager(t, "kill-1")
+	backend.mu.Lock()
+	backend.onKill = func() {
+		current, err := sessions.Get(context.Background(), "kill-1")
+		if err != nil {
+			t.Errorf("Get during Kill() error = %v", err)
+			return
+		}
+		if current.State != terminal.StateStopping {
+			t.Errorf("state during backend Kill() = %q, want stopping", current.State)
+		}
+	}
+	backend.mu.Unlock()
+
+	if err := manager.Kill(context.Background(), "kill-1"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := sessions.Get(context.Background(), "kill-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State != terminal.StateExited || current.Exit == nil || current.Exit.Signal != "kill" {
+		t.Fatalf("stored session = %#v, want killed exit", current)
+	}
+	if err := manager.Kill(context.Background(), "kill-1"); err != nil {
+		t.Fatal(err)
+	}
+	_, kills := backend.counts()
+	if kills != 1 {
+		t.Fatalf("backend kill calls = %d, want 1", kills)
+	}
+}
+
 func validSpec(id terminal.SessionID, backend string) terminal.Spec {
 	return terminal.Spec{
 		ID:        id,
@@ -124,6 +224,25 @@ func validSpec(id terminal.SessionID, backend string) terminal.Spec {
 		Directory: "/tmp",
 		Size:      terminal.Size{Rows: 24, Columns: 80},
 	}
+}
+
+func startedManager(t *testing.T, id terminal.SessionID) (*session.Manager, *terminalstore.Memory, *fakeBackend) {
+	t.Helper()
+	backend := newFakeBackend("fake")
+	sessions := terminalstore.NewMemory()
+	manager, err := session.NewManager(session.Options{
+		Store:          sessions,
+		LifecycleStore: lifecyclememory.NewStore(),
+		Backends:       []terminal.Backend{backend},
+		Clock:          fixedClock(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(context.Background(), validSpec(id, "fake")); err != nil {
+		t.Fatal(err)
+	}
+	return manager, sessions, backend
 }
 
 type committedErrorStore struct {
