@@ -161,6 +161,63 @@ func TestSessionCloneOwnsSpecAndExit(t *testing.T) {
 	}
 }
 
+func TestSessionValidateAcceptsCompleteDurableRecord(t *testing.T) {
+	session := validSession()
+	if err := session.Validate(); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	if err := session.State.Validate(); err != nil {
+		t.Fatalf("State.Validate() error = %v", err)
+	}
+	if err := session.Exit.Validate(); err != nil {
+		t.Fatalf("Exit.Validate() error = %v", err)
+	}
+}
+
+func TestSessionValidateRejectsLossyAndInconsistentDurableFields(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*terminal.Session)
+	}{
+		{name: "ID mismatch", mutate: func(session *terminal.Session) { session.ID = "other" }},
+		{name: "owner mismatch", mutate: func(session *terminal.Session) { session.Owner = "other" }},
+		{name: "backend mismatch", mutate: func(session *terminal.Session) { session.Backend = "other" }},
+		{name: "locator NUL", mutate: func(session *terminal.Session) { session.Locator = "local:\x00bad" }},
+		{name: "locator invalid UTF-8", mutate: func(session *terminal.Session) { session.Locator = string([]byte{'l', 0xff}) }},
+		{name: "unknown state", mutate: func(session *terminal.Session) { session.State = "future" }},
+		{name: "state invalid UTF-8", mutate: func(session *terminal.Session) { session.State = terminal.State(string([]byte{'r', 0xff})) }},
+		{name: "exit signal NUL", mutate: func(session *terminal.Session) { session.Exit.Signal = "TE\x00RM" }},
+		{name: "exit signal invalid UTF-8", mutate: func(session *terminal.Session) { session.Exit.Signal = string([]byte{'T', 0xff}) }},
+		{name: "exit error NUL", mutate: func(session *terminal.Session) { session.Exit.Err = "bad\x00error" }},
+		{name: "exit error invalid UTF-8", mutate: func(session *terminal.Session) { session.Exit.Err = string([]byte{'e', 0xff}) }},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			session := validSession()
+			test.mutate(&session)
+			if err := session.Validate(); !errors.Is(err, terminal.ErrInvalidSpec) {
+				t.Fatalf("Validate() error = %v, want ErrInvalidSpec", err)
+			}
+		})
+	}
+}
+
+func TestSessionValidationPreventsJSONUTF8Replacement(t *testing.T) {
+	session := validSession()
+	session.Locator = string([]byte{'l', 0xff})
+	if err := session.Validate(); !errors.Is(err, terminal.ErrInvalidSpec) {
+		t.Fatalf("Validate() error = %v, want ErrInvalidSpec", err)
+	}
+	encoded, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), "\\ufffd") {
+		t.Fatalf("fixture no longer demonstrates encoding/json replacement: %s", encoded)
+	}
+}
+
 func TestSessionStateAndExitJSONRoundTrip(t *testing.T) {
 	now := time.Date(2026, 7, 17, 12, 0, 0, 123, time.UTC)
 	want := terminal.Session{
@@ -187,6 +244,25 @@ func TestSessionStateAndExitJSONRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round trip = %#v, want %#v", got, want)
+	}
+}
+
+func validSession() terminal.Session {
+	now := time.Date(2026, 7, 17, 12, 0, 0, 0, time.UTC)
+	spec := validSpec()
+	return terminal.Session{
+		ID:          spec.ID,
+		Version:     3,
+		Owner:       spec.Owner,
+		Backend:     spec.Backend,
+		Locator:     "local:42",
+		Spec:        spec,
+		State:       terminal.StateExited,
+		PID:         42,
+		AttachEpoch: 2,
+		CreatedAt:   now,
+		UpdatedAt:   now.Add(time.Second),
+		Exit:        &terminal.Exit{Code: 7, Signal: "TERM", At: now.Add(time.Second), Err: "exit status 7"},
 	}
 }
 
