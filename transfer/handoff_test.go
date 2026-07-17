@@ -27,12 +27,14 @@ func TestHandoffRoundTripPreservesReconnectableSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != want.ID || got.Version != want.Version || got.Locator != want.Locator || got.AttachEpoch != want.AttachEpoch || got.Spec.Env["TERM"] != "xterm-256color" {
+	if got.ID != want.ID || got.Version != want.Version || got.Locator != want.Locator || got.AttachEpoch != want.AttachEpoch || len(got.Spec.Env) != 0 {
 		t.Fatalf("Adopt() = %#v, want %#v", got, want)
 	}
-	got.Spec.Env["TERM"] = "changed"
-	if want.Spec.Env["TERM"] != "xterm-256color" {
+	if want.Spec.Env["API_TOKEN"] != "must-not-transfer" {
 		t.Fatal("Adopt() result aliases source session")
+	}
+	if strings.Contains(string(artifact.Data), "API_TOKEN") || strings.Contains(string(artifact.Data), "must-not-transfer") {
+		t.Fatal("artifact contains explicit session environment")
 	}
 }
 
@@ -69,24 +71,22 @@ func TestHandoffRejectsIncompatibleEnvelopeAndSession(t *testing.T) {
 		t.Run(string(state), func(t *testing.T) {
 			session := handoffSession()
 			session.State = state
-			artifact, err := (transfer.Exporter{}).Export(context.Background(), session)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := (transfer.Adopter{}).Adopt(context.Background(), artifact); !errors.Is(err, lifecycle.ErrInvalidArtifact) {
-				t.Fatalf("Adopt() error = %v, want ErrInvalidArtifact", err)
+			if _, err := (transfer.Exporter{}).Export(context.Background(), session); !errors.Is(err, lifecycle.ErrInvalidArtifact) {
+				t.Fatalf("Export() error = %v, want ErrInvalidArtifact", err)
 			}
 		})
 	}
 
 	missingLocator := handoffSession()
 	missingLocator.Locator = ""
-	artifact, err := (transfer.Exporter{}).Export(context.Background(), missingLocator)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := (transfer.Exporter{}).Export(context.Background(), missingLocator); !errors.Is(err, lifecycle.ErrInvalidArtifact) {
+		t.Fatalf("Export() error = %v, want ErrInvalidArtifact", err)
 	}
-	if _, err := (transfer.Adopter{}).Adopt(context.Background(), artifact); !errors.Is(err, lifecycle.ErrInvalidArtifact) {
-		t.Fatalf("Adopt() error = %v, want ErrInvalidArtifact", err)
+
+	activeResize := handoffSession()
+	activeResize.ResizeLease = 9
+	if _, err := (transfer.Exporter{}).Export(context.Background(), activeResize); !errors.Is(err, lifecycle.ErrInvalidArtifact) {
+		t.Fatalf("Export() error = %v, want ErrInvalidArtifact", err)
 	}
 }
 
@@ -115,7 +115,7 @@ func handoffSession() terminal.Session {
 	spec := terminal.Spec{
 		ID: "term-1", Owner: "owner", Backend: "litterm",
 		Command: "/bin/sh", Directory: "/tmp", Args: []string{"-l"},
-		Env: map[string]string{"TERM": "xterm-256color"},
+		Env: map[string]string{"API_TOKEN": "must-not-transfer"},
 		Size: terminal.Size{Rows: 24, Columns: 80},
 	}
 	return terminal.Session{
