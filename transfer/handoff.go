@@ -28,7 +28,12 @@ func (Exporter) Export(ctx context.Context, session terminal.Session) (handoff.A
 	if cause := context.Cause(ctx); cause != nil {
 		return handoff.Artifact{}, cause
 	}
-	data, err := json.Marshal(session.Clone())
+	if err := validateReconnectable(session); err != nil {
+		return handoff.Artifact{}, err
+	}
+	owned := session.Clone()
+	owned.Spec.Env = nil
+	data, err := json.Marshal(owned)
 	if err != nil {
 		return handoff.Artifact{}, lifecycle.ErrInvalidArtifact
 	}
@@ -72,19 +77,29 @@ func (Adopter) Adopt(ctx context.Context, artifact handoff.Artifact) (terminal.S
 	if err != nil || !bytes.Equal(canonical, artifact.Data) {
 		return terminal.Session{}, lifecycle.ErrInvalidArtifact
 	}
-	if err := session.Validate(); err != nil {
+	if err := validateReconnectable(session); err != nil {
 		return terminal.Session{}, lifecycle.ErrInvalidArtifact
 	}
-	if artifact.Metadata["session_id"] != string(session.ID) || session.Locator == "" {
-		return terminal.Session{}, lifecycle.ErrInvalidArtifact
-	}
-	if session.State != terminal.StateRunning && session.State != terminal.StateDetached {
+	if artifact.Metadata["session_id"] != string(session.ID) || len(session.Spec.Env) != 0 {
 		return terminal.Session{}, lifecycle.ErrInvalidArtifact
 	}
 	if cause := context.Cause(ctx); cause != nil {
 		return terminal.Session{}, cause
 	}
 	return session.Clone(), nil
+}
+
+func validateReconnectable(session terminal.Session) error {
+	if err := session.Validate(); err != nil {
+		return lifecycle.ErrInvalidArtifact
+	}
+	if session.Locator == "" || session.ResizeLease != 0 {
+		return lifecycle.ErrInvalidArtifact
+	}
+	if session.State != terminal.StateRunning && session.State != terminal.StateDetached {
+		return lifecycle.ErrInvalidArtifact
+	}
+	return nil
 }
 
 var _ handoff.Exporter[terminal.Session] = Exporter{}
