@@ -281,6 +281,44 @@ func TestAttachCloseUsesGenerationToProtectNewerAttachment(t *testing.T) {
 	}
 }
 
+func TestAttachAdoptsDurableGenerationAfterCommitThenError(t *testing.T) {
+	t.Parallel()
+
+	backend := newFakeBackend("fake")
+	baseStore := terminalstore.NewMemory()
+	sessions := &committedAttachErrorStore{Store: baseStore}
+	manager, err := session.NewManager(session.Options{
+		Store: sessions, LifecycleStore: lifecyclememory.NewStore(),
+		Backends: []terminal.Backend{backend}, Clock: fixedClock(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(context.Background(), validSpec("attach-commit-error-1", "fake")); err != nil {
+		t.Fatal(err)
+	}
+
+	attachment, err := manager.Attach(context.Background(), "attach-commit-error-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attachment.Epoch() != 1 {
+		t.Fatalf("attachment epoch = %d, want committed epoch 1", attachment.Epoch())
+	}
+	backend.mu.Lock()
+	raw := backend.attached["attach-commit-error-1"][0]
+	backend.mu.Unlock()
+	raw.mu.Lock()
+	closed := raw.closed
+	raw.mu.Unlock()
+	if closed {
+		t.Fatal("Attach() closed the backend handle after its durable generation committed")
+	}
+	if err := attachment.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestResizePersistsOnlyTheCurrentAttachmentGeneration(t *testing.T) {
 	t.Parallel()
 
@@ -598,6 +636,28 @@ func waitForState(
 type committedErrorStore struct {
 	terminalstore.Store
 	once sync.Once
+}
+
+type committedAttachErrorStore struct {
+	terminalstore.Store
+	once sync.Once
+}
+
+func (store *committedAttachErrorStore) CompareAndSwap(
+	ctx context.Context,
+	current terminal.Session,
+	expectedVersion uint64,
+) (terminal.Session, error) {
+	stored, err := store.Store.CompareAndSwap(ctx, current, expectedVersion)
+	if err != nil || current.State != terminal.StateRunning || current.AttachEpoch == 0 {
+		return stored, err
+	}
+	failed := false
+	store.once.Do(func() { failed = true })
+	if failed {
+		return terminal.Session{}, errInjected
+	}
+	return stored, nil
 }
 
 type getErrorStore struct {
