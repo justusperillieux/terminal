@@ -84,6 +84,72 @@ func TestStartFailurePersistsSanitizedFailedState(t *testing.T) {
 	}
 }
 
+func TestStartLifecycleMetadataSanitizesHookErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		id       terminal.SessionID
+		backend  *fakeBackend
+		sessions terminalstore.Store
+	}{
+		{
+			name: "backend start", id: "sanitize-backend-start-1",
+			backend: func() *fakeBackend {
+				backend := newFakeBackend("fake")
+				backend.startErr = errInjected
+				return backend
+			}(),
+			sessions: terminalstore.NewMemory(),
+		},
+		{
+			name: "persist starting", id: "sanitize-persist-starting-1",
+			backend:  newFakeBackend("fake"),
+			sessions: &getErrorStore{Store: terminalstore.NewMemory(), err: errInjected},
+		},
+		{
+			name: "persist running", id: "sanitize-persist-running-1",
+			backend:  newFakeBackend("fake"),
+			sessions: &committedErrorStore{Store: terminalstore.NewMemory()},
+		},
+	}
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			lifecycles := lifecyclememory.NewStore()
+			manager, err := session.NewManager(session.Options{
+				Store: test.sessions, LifecycleStore: lifecycles,
+				Backends: []terminal.Backend{test.backend}, Clock: fixedClock(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := manager.Start(context.Background(), validSpec(test.id, "fake")); err == nil {
+				t.Fatal("Start() unexpectedly succeeded")
+			}
+			snapshot, err := lifecycles.Load(context.Background(), "terminal/"+string(test.id)+"/start")
+			if err != nil {
+				t.Fatal(err)
+			}
+			foundFailure := false
+			for name, phase := range snapshot.Phases {
+				if phase.LastError == "" {
+					continue
+				}
+				foundFailure = true
+				if strings.Contains(phase.LastError, errInjected.Error()) || strings.Contains(phase.LastError, errInspectInjected.Error()) {
+					t.Fatalf("phase %q leaked hook detail in LastError: %q", name, phase.LastError)
+				}
+			}
+			if !foundFailure {
+				t.Fatalf("snapshot = %#v, want a recorded sanitized failure", snapshot)
+			}
+		})
+	}
+}
+
 func TestStartRollsBackAfterAmbiguousRunningPersistence(t *testing.T) {
 	t.Parallel()
 
@@ -479,6 +545,15 @@ func waitForState(
 type committedErrorStore struct {
 	terminalstore.Store
 	once sync.Once
+}
+
+type getErrorStore struct {
+	terminalstore.Store
+	err error
+}
+
+func (store *getErrorStore) Get(context.Context, terminal.SessionID) (terminal.Session, error) {
+	return terminal.Session{}, store.err
 }
 
 type blockingExitStore struct {
