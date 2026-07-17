@@ -266,7 +266,9 @@ func validateBackendSession(current terminal.Session, spec terminal.Spec) error 
 }
 
 func validateBackendIncarnation(current, expected terminal.Session) error {
-	if err := validateBackendSession(current, expected.Spec); err != nil {
+	expectedSpec := expected.Spec.Clone()
+	expectedSpec.Size = current.Spec.Size
+	if err := validateBackendSession(current, expectedSpec); err != nil {
 		return err
 	}
 	if current.Locator != expected.Locator || current.PID != expected.PID ||
