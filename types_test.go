@@ -220,18 +220,50 @@ func TestSessionValidateRejectsLossyAndInconsistentDurableFields(t *testing.T) {
 	}
 }
 
+// Session validation must reject exactly the text that a JSON round trip
+// would alter. encoding/json replaces invalid UTF-8 with U+FFFD; how it spells
+// the replacement differs between Go releases (the escape `�` before Go
+// 1.27, the raw rune from Go 1.27 on), so the test compares decoded values
+// rather than encoded bytes.
 func TestSessionValidationPreventsJSONUTF8Replacement(t *testing.T) {
-	session := validSession()
-	session.Locator = string([]byte{'l', 0xff})
-	if err := session.Validate(); !errors.Is(err, terminal.ErrInvalidSpec) {
-		t.Fatalf("Validate() error = %v, want ErrInvalidSpec", err)
-	}
-	encoded, err := json.Marshal(session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(encoded), "\\ufffd") {
-		t.Fatalf("fixture no longer demonstrates encoding/json replacement: %s", encoded)
+	for _, test := range []struct {
+		name    string
+		locator string
+		lossy   bool
+	}{
+		{name: "ASCII", locator: "local:42"},
+		{name: "HTML and JavaScript escapes", locator: "<a>&  \"\\"},
+		{name: "control characters", locator: "tab\tnew\nline\x1b"},
+		{name: "multi-byte UTF-8", locator: "lokal:größe-日本-🙂"},
+		{name: "replacement rune", locator: "l�"},
+		{name: "invalid byte", locator: string([]byte{'l', 0xff}), lossy: true},
+		{name: "truncated sequence", locator: string([]byte{'l', 0xe6, 0x97}), lossy: true},
+		{name: "UTF-8 encoded surrogate", locator: string([]byte{'l', 0xed, 0xa0, 0x80}), lossy: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := validSession()
+			session.Locator = test.locator
+
+			encoded, err := json.Marshal(session)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			var decoded terminal.Session
+			if err := json.Unmarshal(encoded, &decoded); err != nil {
+				t.Fatalf("Unmarshal() error = %v", err)
+			}
+			if altered := decoded.Locator != test.locator; altered != test.lossy {
+				t.Fatalf("JSON round trip altered locator = %t, want %t (decoded %q)", altered, test.lossy, decoded.Locator)
+			}
+
+			err = session.Validate()
+			if test.lossy && !errors.Is(err, terminal.ErrInvalidSpec) {
+				t.Fatalf("Validate() error = %v, want ErrInvalidSpec", err)
+			}
+			if !test.lossy && err != nil {
+				t.Fatalf("Validate() error = %v, want nil", err)
+			}
+		})
 	}
 }
 
