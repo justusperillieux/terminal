@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -130,6 +131,10 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 	}
 }
 
+// TestReleaseConfiguration pins the public release setup: the Go 1.25 floor,
+// dependencies on the public modules only, no replace directives or
+// committed workspace, and a CI workflow that tests the supported Go
+// releases with SHA-pinned actions and without private-module credentials.
 func TestReleaseConfiguration(t *testing.T) {
 	command := exec.Command("go", "mod", "edit", "-json")
 	command.Env = append(os.Environ(), "GOWORK=off")
@@ -138,34 +143,42 @@ func TestReleaseConfiguration(t *testing.T) {
 		t.Fatalf("go mod edit -json: %v", err)
 	}
 	var module struct {
+		Module struct {
+			Path string
+		}
 		Go      string
 		Require []struct {
-			Path    string
-			Version string
+			Path string
 		}
-		Replace []json.RawMessage
+		Replace   []json.RawMessage
+		Toolchain *json.RawMessage
 	}
 	if err := json.Unmarshal(output, &module); err != nil {
 		t.Fatal(err)
 	}
-	if module.Go != "1.22" {
-		t.Errorf("minimum Go version = %q, want 1.22", module.Go)
+	if module.Module.Path != "github.com/justusperillieux/terminal" {
+		t.Errorf("module path = %q, want github.com/justusperillieux/terminal", module.Module.Path)
+	}
+	if module.Go != "1.25" {
+		t.Errorf("minimum Go version = %q, want 1.25", module.Go)
+	}
+	if module.Toolchain != nil {
+		t.Error("go.mod must not contain a toolchain directive")
 	}
 	if len(module.Replace) != 0 {
 		t.Errorf("go.mod contains %d replace directives", len(module.Replace))
 	}
-	privateModules := 0
+	publicModules := 0
 	for _, requirement := range module.Require {
-		if !strings.HasPrefix(requirement.Path, "github.com/justusschock/go-") {
-			continue
+		if strings.HasPrefix(requirement.Path, "github.com/justusschock/") {
+			t.Errorf("go.mod requires former private module %s", requirement.Path)
 		}
-		privateModules++
-		if requirement.Version != "v0.2.0" {
-			t.Errorf("%s version = %s, want v0.2.0", requirement.Path, requirement.Version)
+		if strings.HasPrefix(requirement.Path, "github.com/justusperillieux/") {
+			publicModules++
 		}
 	}
-	if privateModules == 0 {
-		t.Error("go.mod has no private github.com/justusschock/go-* dependencies")
+	if publicModules == 0 {
+		t.Error("go.mod has no github.com/justusperillieux/* dependencies")
 	}
 	trackedWorkspace, err := exec.Command("git", "ls-files", "--", "go.work", "go.work.sum").Output()
 	if err != nil {
@@ -181,18 +194,28 @@ func TestReleaseConfiguration(t *testing.T) {
 	}
 	ci := string(workflow)
 	for _, required := range []string{
-		"1.22.x", "1.23.x", "1.24.x", "1.25.x", "1.26.x",
+		"'1.25.x'", "'oldstable'", "'stable'",
 		"persist-credentials: false",
-		"GO_MODULES_TOKEN: ${{ secrets.GO_MODULES_TOKEN }}",
-		"go mod download",
 		"go mod verify",
 		"go vet ./...",
 		"go test -race -count=1 ./...",
 		"GOOS=windows GOARCH=amd64 go test -exec=true ./... -run '^$'",
-		"pre-commit run --all-files",
+		"golangci/golangci-lint-action@",
 	} {
 		if !strings.Contains(ci, required) {
 			t.Errorf("CI workflow is missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{"pull_request_target", "secrets.", "GOPRIVATE", "GONOSUMDB"} {
+		if strings.Contains(ci, forbidden) {
+			t.Errorf("CI workflow must not contain %q", forbidden)
+		}
+	}
+	pinned := regexp.MustCompile(`^uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\S+$`)
+	for _, line := range strings.Split(ci, "\n") {
+		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
+		if strings.HasPrefix(line, "uses:") && !pinned.MatchString(line) {
+			t.Errorf("CI action is not pinned to a full commit SHA: %q", line)
 		}
 	}
 }
