@@ -6,7 +6,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/justusschock/go-terminal"
+	"github.com/justusperillieux/terminal"
 )
 
 var _ Store = (*Memory)(nil)

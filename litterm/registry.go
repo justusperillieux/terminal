@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	terminal "github.com/justusschock/go-terminal"
+	terminal "github.com/justusperillieux/terminal"
 )
 
 const registryOutputLimit int64 = 4 * 1024 * 1024

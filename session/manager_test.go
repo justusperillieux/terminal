@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	lifecyclememory "github.com/justusschock/go-lifecycle/memory"
-	terminal "github.com/justusschock/go-terminal"
-	"github.com/justusschock/go-terminal/session"
-	terminalstore "github.com/justusschock/go-terminal/store"
+	lifecyclememory "github.com/justusperillieux/lifecycle/memory"
+	terminal "github.com/justusperillieux/terminal"
+	"github.com/justusperillieux/terminal/session"
+	terminalstore "github.com/justusperillieux/terminal/store"
 )
 
 func TestStartPersistsFiniteLifecycleTransaction(t *testing.T) {

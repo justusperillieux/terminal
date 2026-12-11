@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	terminal "github.com/justusschock/go-terminal"
-	"github.com/justusschock/go-terminal/litterm"
+	terminal "github.com/justusperillieux/terminal"
+	"github.com/justusperillieux/terminal/litterm"
 )
 
 const liTtermHelperEnvironment = "GO_TERMINAL_LITTERM_HELPER"
@@ -40,12 +40,12 @@ func TestForbiddenDependency(t *testing.T) {
 		path      string
 		forbidden bool
 	}{
-		{path: "github.com/justusschock/go-grid/session", forbidden: true},
+		{path: "github.com/justusperillieux/grid/session", forbidden: true},
 		{path: "github.com/justusschock/grid", forbidden: true},
-		{path: "github.com/justusschock/go-cache/store", forbidden: true},
-		{path: "github.com/justusschock/go-auth", forbidden: true},
-		{path: "github.com/justusschock/go-resources/handoff", forbidden: true},
-		{path: "github.com/justusschock/go-lifecycle/handoff"},
+		{path: "github.com/justusperillieux/cache/store", forbidden: true},
+		{path: "github.com/justusperillieux/auth", forbidden: true},
+		{path: "github.com/justusperillieux/resources/handoff", forbidden: true},
+		{path: "github.com/justusperillieux/lifecycle/handoff"},
 		{path: "github.com/example/grid-independent"},
 	} {
 		if got := forbiddenDependency(test.path); got != test.forbidden {
@@ -57,10 +57,10 @@ func TestForbiddenDependency(t *testing.T) {
 func forbiddenDependency(path string) bool {
 	for _, root := range []string{
 		"github.com/justusschock/grid",
-		"github.com/justusschock/go-grid",
-		"github.com/justusschock/go-auth",
-		"github.com/justusschock/go-cache",
-		"github.com/justusschock/go-resources",
+		"github.com/justusperillieux/grid",
+		"github.com/justusperillieux/auth",
+		"github.com/justusperillieux/cache",
+		"github.com/justusperillieux/resources",
 	} {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
@@ -76,7 +76,7 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 	}
 	readme := string(contents)
 	for _, required := range []string{
-		"go get github.com/justusschock/go-terminal@v0.2.0",
+		"go get github.com/justusperillieux/terminal@v0.2.0",
 		"package main",
 		"pty.New(nil)",
 		"backend.Start(",
@@ -105,7 +105,7 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 	if strings.HasPrefix(absoluteDirectory, root+string(os.PathSeparator)) {
 		t.Fatalf("README example directory %q is inside the module", absoluteDirectory)
 	}
-	module := "module readme-example\n\ngo 1.22\n\nrequire github.com/justusschock/go-terminal v0.0.0\n\nreplace github.com/justusschock/go-terminal => " + strconv.Quote(root) + "\n"
+	module := "module readme-example\n\ngo 1.22\n\nrequire github.com/justusperillieux/terminal v0.0.0\n\nreplace github.com/justusperillieux/terminal => " + strconv.Quote(root) + "\n"
 	if err := os.WriteFile(filepath.Join(directory, "go.mod"), []byte(module), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -9,11 +9,11 @@ The module requires Go 1.22 or newer.
 ## Installation
 
 ```bash
-go get github.com/justusschock/go-terminal@v0.2.0
+go get github.com/justusperillieux/terminal@v0.2.0
 ```
 
-The module uses `github.com/justusschock/go-concurrency` and
-`github.com/justusschock/go-lifecycle` at v0.2.0. Consumers need access to
+The module uses `github.com/justusperillieux/concurrency` and
+`github.com/justusperillieux/lifecycle` at v0.2.0. Consumers need access to
 those private modules through their normal Go module credentials.
 
 ## Local PTY reconnect example
@@ -30,8 +30,8 @@ import (
 	"os"
 	"time"
 
-	terminal "github.com/justusschock/go-terminal"
-	"github.com/justusschock/go-terminal/pty"
+	terminal "github.com/justusperillieux/terminal"
+	"github.com/justusperillieux/terminal/pty"
 )
 
 func main() {

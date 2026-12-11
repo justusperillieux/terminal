@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	terminal "github.com/justusschock/go-terminal"
+	terminal "github.com/justusperillieux/terminal"
 )
 
 var errOutputLimit = errors.New("litterm: command output limit exceeded")

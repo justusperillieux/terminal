@@ -1,9 +1,9 @@
-module github.com/justusschock/go-terminal
+module github.com/justusperillieux/terminal
 
-go 1.22
+go 1.25
 
 require (
 	github.com/creack/pty v1.1.24
-	github.com/justusschock/go-concurrency v0.2.0
-	github.com/justusschock/go-lifecycle v0.2.0
+	github.com/justusperillieux/concurrency v0.2.0
+	github.com/justusperillieux/lifecycle v0.2.0
 )

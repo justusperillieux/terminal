@@ -5,8 +5,8 @@ import (
 	"errors"
 	"sort"
 
-	lifecycle "github.com/justusschock/go-lifecycle"
-	terminal "github.com/justusschock/go-terminal"
+	lifecycle "github.com/justusperillieux/lifecycle"
+	terminal "github.com/justusperillieux/terminal"
 )
 
 // Recover reconciles every nonterminal durable session in stable ID order.

@@ -6,7 +6,7 @@ package store
 import (
 	"context"
 
-	"github.com/justusschock/go-terminal"
+	"github.com/justusperillieux/terminal"
 )
 
 // Store persists validated terminal sessions without retaining or returning

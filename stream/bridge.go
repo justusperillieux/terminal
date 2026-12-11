@@ -8,7 +8,7 @@ import (
 	"net"
 	"sync"
 
-	"github.com/justusschock/go-concurrency"
+	"github.com/justusperillieux/concurrency"
 )
 
 // Bridge copies bytes in both directions until either direction finishes or

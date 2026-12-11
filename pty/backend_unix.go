@@ -17,7 +17,7 @@ import (
 	"time"
 
 	creackpty "github.com/creack/pty"
-	terminal "github.com/justusschock/go-terminal"
+	terminal "github.com/justusperillieux/terminal"
 )
 
 const (

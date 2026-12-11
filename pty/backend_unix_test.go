@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	terminal "github.com/justusschock/go-terminal"
-	terminalpty "github.com/justusschock/go-terminal/pty"
+	terminal "github.com/justusperillieux/terminal"
+	terminalpty "github.com/justusperillieux/terminal/pty"
 )
 
 const operationTimeout = 10 * time.Second

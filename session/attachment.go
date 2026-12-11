@@ -6,7 +6,7 @@ import (
 	"io"
 	"sync"
 
-	terminal "github.com/justusschock/go-terminal"
+	terminal "github.com/justusperillieux/terminal"
 )
 
 var _ terminal.Attachment = (*Attachment)(nil)

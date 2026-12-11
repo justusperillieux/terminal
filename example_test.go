@@ -6,8 +6,8 @@ import (
 	"os"
 	"time"
 
-	terminal "github.com/justusschock/go-terminal"
-	"github.com/justusschock/go-terminal/pty"
+	terminal "github.com/justusperillieux/terminal"
+	"github.com/justusperillieux/terminal/pty"
 )
 
 func Example_reconnectLocalPTY() {

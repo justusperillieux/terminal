@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 
-	lifecycle "github.com/justusschock/go-lifecycle"
+	lifecycle "github.com/justusperillieux/lifecycle"
 )
 
 // Hooks contains the effects performed by the finite terminal start

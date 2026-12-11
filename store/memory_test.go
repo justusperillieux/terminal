@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/justusschock/go-terminal"
+	"github.com/justusperillieux/terminal"
 )
 
 func TestMemoryCompareAndSwapCreatesAndUpdates(t *testing.T) {

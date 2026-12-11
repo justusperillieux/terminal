@@ -8,9 +8,9 @@ import (
 	"encoding/json"
 	"io"
 
-	lifecycle "github.com/justusschock/go-lifecycle"
-	"github.com/justusschock/go-lifecycle/handoff"
-	terminal "github.com/justusschock/go-terminal"
+	lifecycle "github.com/justusperillieux/lifecycle"
+	"github.com/justusperillieux/lifecycle/handoff"
+	terminal "github.com/justusperillieux/terminal"
 )
 
 const (

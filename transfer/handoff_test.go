@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	lifecycle "github.com/justusschock/go-lifecycle"
-	"github.com/justusschock/go-lifecycle/handoff"
-	terminal "github.com/justusschock/go-terminal"
-	"github.com/justusschock/go-terminal/transfer"
+	lifecycle "github.com/justusperillieux/lifecycle"
+	"github.com/justusperillieux/lifecycle/handoff"
+	terminal "github.com/justusperillieux/terminal"
+	"github.com/justusperillieux/terminal/transfer"
 )
 
 func TestHandoffRoundTripPreservesReconnectableSession(t *testing.T) {

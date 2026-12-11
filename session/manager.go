@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	lifecycle "github.com/justusschock/go-lifecycle"
-	terminal "github.com/justusschock/go-terminal"
-	terminalstore "github.com/justusschock/go-terminal/store"
+	lifecycle "github.com/justusperillieux/lifecycle"
+	terminal "github.com/justusperillieux/terminal"
+	terminalstore "github.com/justusperillieux/terminal/store"
 )
 
 const (

@@ -7,9 +7,9 @@ import (
 	"sync"
 	"testing"
 
-	lifecycle "github.com/justusschock/go-lifecycle"
-	lifecyclememory "github.com/justusschock/go-lifecycle/memory"
-	"github.com/justusschock/go-terminal/session"
+	lifecycle "github.com/justusperillieux/lifecycle"
+	lifecyclememory "github.com/justusperillieux/lifecycle/memory"
+	"github.com/justusperillieux/terminal/session"
 )
 
 func TestNewPlanBuildsExactStartTransaction(t *testing.T) {

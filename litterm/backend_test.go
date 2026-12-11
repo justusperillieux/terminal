@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	terminal "github.com/justusschock/go-terminal"
-	"github.com/justusschock/go-terminal/litterm"
+	terminal "github.com/justusperillieux/terminal"
+	"github.com/justusperillieux/terminal/litterm"
 )
 
 const (

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	terminalstream "github.com/justusschock/go-terminal/stream"
+	terminalstream "github.com/justusperillieux/terminal/stream"
 )
 
 func TestBridgeForwardsBothDirectionsAndReturnsOnDisconnect(t *testing.T) {
