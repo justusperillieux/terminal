@@ -86,6 +86,7 @@ func NewManager(options Options) (*Manager, error) {
 }
 
 // Start durably records and executes one finite process-start transaction.
+// After startup the manager owns the session's lifetime.
 func (manager *Manager) Start(ctx context.Context, spec terminal.Spec) (terminal.Session, error) {
 	if manager == nil {
 		return terminal.Session{}, invalidOption("manager")
@@ -199,7 +200,20 @@ func ensureBackendStarted(ctx context.Context, backend terminal.Backend, spec te
 		return terminal.Session{}, err
 	}
 
-	started, startErr := backend.Start(ctx, spec.Clone())
+	if cause := context.Cause(ctx); cause != nil {
+		return terminal.Session{}, cause
+	}
+	// The engine cancels the phase context when the phase completes. Relay
+	// cancellation during startup without tying the process to phase cleanup.
+	startCtx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
+	defer func() {
+		stop()
+		if cause := context.Cause(ctx); cause != nil {
+			cancel(cause)
+		}
+	}()
+	started, startErr := backend.Start(startCtx, spec.Clone())
 	if startErr == nil {
 		if err := validateLiveSession(started, spec); err != nil {
 			return terminal.Session{}, err

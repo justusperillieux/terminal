@@ -8,6 +8,13 @@ While the major version is `0`, a minor release may break the API.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-11
+
+### Fixed
+
+- Managed PTY sessions survive completion of their startup phase and can be
+  attached to after the calling request ends.
+
 ## [0.1.0] - 2026-12-11
 
 First public release.
@@ -43,5 +50,6 @@ First public release.
 
 Requires Go 1.25 or newer.
 
-[Unreleased]: https://github.com/justusperillieux/terminal/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/justusperillieux/terminal/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/justusperillieux/terminal/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/justusperillieux/terminal/releases/tag/v0.1.0
