@@ -8,6 +8,13 @@ While the major version is `0`, a minor release may break the API.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-11
+
+### Changed
+
+- Requires `github.com/justusperillieux/concurrency` v0.4.0 and
+  `github.com/justusperillieux/lifecycle` v0.2.1.
+
 ## [0.1.1] - 2026-12-11
 
 ### Fixed
@@ -50,6 +57,7 @@ First public release.
 
 Requires Go 1.25 or newer.
 
-[Unreleased]: https://github.com/justusperillieux/terminal/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/justusperillieux/terminal/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/justusperillieux/terminal/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/justusperillieux/terminal/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/justusperillieux/terminal/releases/tag/v0.1.0
