@@ -2,42 +2,38 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
 
 permissions:
   contents: read
 
-env:
-  GOPRIVATE: github.com/justusschock/go-*
-  GONOSUMDB: github.com/justusschock/go-*
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
+    name: Test (Go ${{ matrix.go-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        go: ["1.22.x", "1.23.x", "1.24.x", "1.25.x", "1.26.x"]
-
+        # 1.25 is the floor (the lifecycle and concurrency dependencies);
+        # oldstable and stable are the two supported upstream releases.
+        go-version: ['1.25.x', 'oldstable', 'stable']
     steps:
-      - uses: actions/checkout@v6
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Configure private modules
-        env:
-          GO_MODULES_TOKEN: ${{ secrets.GO_MODULES_TOKEN }}
-        run: |
-          test -n "${GO_MODULES_TOKEN}"
-          git config --global url."https://x-access-token:${GO_MODULES_TOKEN}@github.com/".insteadOf "https://github.com/"
-
-      - uses: actions/setup-go@v6
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: ${{ matrix.go }}
-          cache: true
-
-      - name: Download modules
-        run: go mod download
+          go-version: ${{ matrix.go-version }}
 
       - name: Verify modules
         run: go mod verify
@@ -45,23 +41,30 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test with race detection
+      - name: Test with race detector
         run: go test -race -count=1 ./...
 
-      - name: Cross-compile Windows packages
-        if: matrix.go == '1.26.x'
+      # The pty package has a placeholder for platforms without PTY support;
+      # building every test binary for Windows keeps that path compiling.
+      - name: Cross-compile for Windows
         run: GOOS=windows GOARCH=amd64 go test -exec=true ./... -run '^$'
 
-      - name: Install pre-commit
-        if: matrix.go == '1.26.x'
-        run: python3 -m pip install pre-commit
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Run repository hooks
-        if: matrix.go == '1.26.x'
-        run: pre-commit run --all-files
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
 
-      - name: Remove private module credentials
-        if: always()
-        env:
-          GO_MODULES_TOKEN: ${{ secrets.GO_MODULES_TOKEN }}
-        run: git config --global --unset-all "url.https://x-access-token:${GO_MODULES_TOKEN}@github.com/.insteadOf" || true
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
