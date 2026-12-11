@@ -859,8 +859,7 @@ func TestAttachEarlyCleanupStartsWaitBeforeBlockingClose(t *testing.T) {
 		}
 	case <-time.After(100 * time.Millisecond):
 		forceClose()
-		<-result
-		t.Fatal("early cleanup blocked in Close before starting Wait")
+		t.Fatalf("early cleanup blocked in Close before starting Wait (Attach error after forced close: %v)", <-result)
 	}
 	if got := process.waits.Load(); got != 1 {
 		t.Fatalf("Process.Wait calls = %d, want 1", got)

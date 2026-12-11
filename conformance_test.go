@@ -351,7 +351,7 @@ func readFakeRegistry(path string) ([]fakeRegistryEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var entries []fakeRegistryEntry
 	if err := json.NewDecoder(file).Decode(&entries); err != nil {
 		return nil, err
@@ -365,7 +365,8 @@ func writeFakeRegistry(path string, entries []fakeRegistryEntry) error {
 		return err
 	}
 	temporary := file.Name()
-	defer os.Remove(temporary)
+	// After a successful rename the temporary name no longer exists.
+	defer func() { _ = os.Remove(temporary) }()
 	if err := json.NewEncoder(file).Encode(entries); err != nil {
 		_ = file.Close()
 		return err

@@ -409,7 +409,7 @@ func (store *recoveryStoppingStore) CompareAndSwap(
 	injected := false
 	store.once.Do(func() {
 		injected = true
-		latest, err := store.Memory.Get(ctx, current.ID)
+		latest, err := store.Get(ctx, current.ID)
 		if err != nil {
 			return
 		}
