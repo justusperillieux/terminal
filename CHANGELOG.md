@@ -8,6 +8,11 @@ While the major version is `0`, a minor release may break the API.
 
 ## [Unreleased]
 
+### Fixed
+
+- Managed PTY sessions survive completion of their startup phase and can be
+  attached to after the calling request ends.
+
 ## [0.1.0] - 2026-12-11
 
 First public release.
