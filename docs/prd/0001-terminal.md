@@ -98,7 +98,7 @@ session to another process as an integrity-checked artifact.
 | FR-TERM-25 | A manager attachment forwards the backend's exit on `Done` without waiting for storage, then records `exited` with that exit and reports the result once on `ExitPersistenceDone`, bounded by `Options.ExitPersistenceTimeout` (default 1 s). | MUST |
 | FR-TERM-26 | `Manager.Kill` records `stopping` before asking the backend to kill, and records `exited` (exit code −1, signal `kill`) only after the backend no longer has the session, or the backend's own exit when it retains one; while the backend still reports the session live, the record stays `stopping` for a later `Kill` or `Recover`. Killing an `exited` record is a no-op; killing a `failed` one returns `ErrExited`. | MUST |
 | FR-TERM-27 | `Manager.Recover` visits non-terminal records in ID order: it clears interrupted resize leases, resumes `starting` records through the start transaction, kills `stopping` records again, and checks `running` and `detached` records against the backend. Missing backend sessions, and records whose backend is not configured, become `failed`; a backend exit is recorded; a different live incarnation (locator, PID or creation time) returns `ErrConflict` without adopting it. | MUST |
-| FR-TERM-28 | `transfer.Exporter.Export` accepts only valid sessions that are `running` or `detached`, have a locator and no resize lease; it removes the environment and returns an artifact of media type `application/vnd.go-terminal.session+json`, version 1, with the canonical JSON session as data and `session_id` as the only metadata. | MUST |
+| FR-TERM-28 | `transfer.Exporter.Export` accepts only valid sessions that are `running` or `detached`, have a locator and no resize lease; it removes the environment and returns an artifact of media type `application/vnd.justusperillieux.terminal-session+json`, version 1, with the canonical JSON session as data and `session_id` as the only metadata. | MUST |
 | FR-TERM-29 | `transfer.Adopter.Adopt` verifies the artifact's integrity, media type, version and metadata, decodes strictly (no unknown fields, no trailing data), requires the data to be the canonical encoding of a reconnectable session without environment whose ID matches the metadata, and returns `lifecycle.ErrInvalidArtifact` on any mismatch. | MUST |
 | FR-TERM-30 | `stream.Bridge` copies bytes in both directions until either direction ends or the context is cancelled, closes both peers exactly once, treats end of stream, closed peers and cancellation as a clean return, and otherwise returns the first copy error. | MUST |
 | FR-TERM-31 | Backend, manager, store and handoff operations return the context's error without side effects when called with an ended context. | MUST |
@@ -258,9 +258,8 @@ func (Adopter) Adopt(context.Context, handoff.Artifact) (terminal.Session, error
 
 ## 9. Open questions
 
-- Q1 The handoff media type is `application/vnd.go-terminal.session+json`,
-  named after the module's former path. Renaming it would break artifacts
-  exported by earlier versions; it is kept until a decision is recorded.
+- Q1 Resolved by ADR-0002: the handoff media type is
+  `application/vnd.justusperillieux.terminal-session+json`.
 - Q2 `session.NewManager`'s validation of its options (non-nil stores, at
   least one backend, unique non-empty backend names, non-negative
   `ExitPersistenceTimeout`) has no dedicated test.

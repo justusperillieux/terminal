@@ -16,7 +16,7 @@ import (
 
 const (
 	// MediaType identifies the canonical terminal session handoff payload.
-	MediaType       = "application/vnd.go-terminal.session+json"
+	MediaType       = "application/vnd.justusperillieux.terminal-session+json"
 	artifactVersion = 1
 )
 

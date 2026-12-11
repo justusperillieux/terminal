@@ -34,7 +34,8 @@ First public release.
   in-memory `Memory` implementation.
 - Package `stream`: `Bridge`, a full-duplex byte copier.
 - Package `transfer`: `Exporter` and `Adopter` for reconnectable sessions as
-  `lifecycle/handoff` artifacts, without environment values.
+  `lifecycle/handoff` artifacts of media type
+  `application/vnd.justusperillieux.terminal-session+json` (ADR-0002), without environment values.
 - Sentinel errors for `errors.Is`: `ErrInvalidSpec`, `ErrInvalidSize`,
   `ErrNotFound`, `ErrConflict`, `ErrDetached`, `ErrExited` and
   `ErrUnsupported`.

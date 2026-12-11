@@ -178,7 +178,7 @@ state of a newer one.
 
 `transfer.Exporter` turns a running or detached session with a locator into
 a `handoff.Artifact` of media type
-`application/vnd.go-terminal.session+json`; `transfer.Adopter` verifies the
+`application/vnd.justusperillieux.terminal-session+json`; `transfer.Adopter` verifies the
 digest, the canonical encoding and the session before returning it, so
 another process can reconnect to the same backend session. Environment
 values are never exported.
