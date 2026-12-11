@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-11 |
 | Deciders | Justus Perillieux |
 | Supersedes | — |

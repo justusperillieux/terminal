@@ -20,4 +20,4 @@ Requirement area code: `TERM` (`FR-TERM-NN`, `NFR-TERM-NN`).
 |---|---|---|
 | [0001](adr/0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
 | [0002](adr/0002-handoff-media-type.md) | Handoff media type in the justusperillieux namespace | Accepted |
-| [0003](adr/0003-managed-start-cancellation.md) | Managed start cancellation and process ownership | Proposed |
+| [0003](adr/0003-managed-start-cancellation.md) | Managed start cancellation and process ownership | Accepted |
