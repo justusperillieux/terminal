@@ -35,7 +35,7 @@ reconnect to terminal processes without tying their code to one backend.
 ## Installation
 
 ```sh
-go get github.com/justusperillieux/terminal@v0.1.0
+go get github.com/justusperillieux/terminal@v0.1.2
 ```
 
 Requires Go 1.25 or newer. Dependencies outside the standard library:

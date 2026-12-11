@@ -1,6 +1,6 @@
 github.com/creack/pty v1.1.24 h1:bJrF4RRfyJnbTJqzRLHzcGaZK1NeM5kTC9jGgovnR1s=
 github.com/creack/pty v1.1.24/go.mod h1:08sCNb52WyoAwi2QDyzUCTgcvVFhUzewun7wtTfvcwE=
-github.com/justusperillieux/concurrency v0.2.0 h1:0fZSEVwnP7XID4oNnDcHiqoqKdezDo4ApmXcpxwdIWQ=
-github.com/justusperillieux/concurrency v0.2.0/go.mod h1:9UGi/nRDjJzMplzyngmwSyUT+EcyyAigd4sonpGB3RY=
-github.com/justusperillieux/lifecycle v0.2.0 h1:jQEz0gdrmMsFG4KS6iL6HcdA0VnM6By8pxGGIotuR0Y=
-github.com/justusperillieux/lifecycle v0.2.0/go.mod h1:F8HwnsATRW/ZXxL+TELzoBgX/cVXZC1KhbtKgGB8ZEU=
+github.com/justusperillieux/concurrency v0.4.0 h1:sYneLHVDAuErNknlkvpA4n2klDaglk1MXXs+vu1a4SU=
+github.com/justusperillieux/concurrency v0.4.0/go.mod h1:9UGi/nRDjJzMplzyngmwSyUT+EcyyAigd4sonpGB3RY=
+github.com/justusperillieux/lifecycle v0.2.1 h1:05qiovx2elag/c4lsvy9r8JfJCDfG7Qf/IHDz7KLWiM=
+github.com/justusperillieux/lifecycle v0.2.1/go.mod h1:+TC6wrYh9wzS+LYU+h16/xWiSVrb4BX3JieFPvDUrgw=

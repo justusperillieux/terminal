@@ -77,7 +77,7 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 	}
 	readme := string(contents)
 	for _, required := range []string{
-		"go get github.com/justusperillieux/terminal@v0.1.0",
+		"go get github.com/justusperillieux/terminal@v0.1.2",
 		"Go 1.25 or newer",
 		"package main",
 		"pty.New(nil)",
