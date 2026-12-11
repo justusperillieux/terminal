@@ -9,6 +9,7 @@ import (
 
 	lifecycle "github.com/justusperillieux/lifecycle"
 	lifecyclememory "github.com/justusperillieux/lifecycle/memory"
+
 	"github.com/justusperillieux/terminal/session"
 )
 

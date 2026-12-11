@@ -10,6 +10,7 @@ import (
 
 	lifecycle "github.com/justusperillieux/lifecycle"
 	"github.com/justusperillieux/lifecycle/handoff"
+
 	terminal "github.com/justusperillieux/terminal"
 )
 

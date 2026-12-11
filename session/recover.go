@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	lifecycle "github.com/justusperillieux/lifecycle"
+
 	terminal "github.com/justusperillieux/terminal"
 )
 

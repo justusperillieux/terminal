@@ -10,6 +10,7 @@ import (
 	"time"
 
 	lifecycle "github.com/justusperillieux/lifecycle"
+
 	terminal "github.com/justusperillieux/terminal"
 	terminalstore "github.com/justusperillieux/terminal/store"
 )

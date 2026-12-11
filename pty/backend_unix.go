@@ -17,6 +17,7 @@ import (
 	"time"
 
 	creackpty "github.com/creack/pty"
+
 	terminal "github.com/justusperillieux/terminal"
 )
 

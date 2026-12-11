@@ -9,6 +9,7 @@ import (
 	"time"
 
 	lifecyclememory "github.com/justusperillieux/lifecycle/memory"
+
 	terminal "github.com/justusperillieux/terminal"
 	"github.com/justusperillieux/terminal/session"
 	terminalstore "github.com/justusperillieux/terminal/store"
