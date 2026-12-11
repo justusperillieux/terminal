@@ -76,7 +76,8 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 	}
 	readme := string(contents)
 	for _, required := range []string{
-		"go get github.com/justusperillieux/terminal@v0.2.0",
+		"go get github.com/justusperillieux/terminal@v0.1.0",
+		"Go 1.25 or newer",
 		"package main",
 		"pty.New(nil)",
 		"backend.Start(",
@@ -88,8 +89,13 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 			t.Errorf("README is missing %q", required)
 		}
 	}
+	for _, forbidden := range []string{"GOPRIVATE", "GONOSUMDB", "github.com/justusschock/"} {
+		if strings.Contains(readme, forbidden) {
+			t.Errorf("README must not mention %q", forbidden)
+		}
+	}
 
-	example, err := readmeGoExample(readme, "## Local PTY reconnect example")
+	example, err := readmeGoExample(readme, "## Quick start")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +111,7 @@ func TestREADMEContainsInstallableExecutableExample(t *testing.T) {
 	if strings.HasPrefix(absoluteDirectory, root+string(os.PathSeparator)) {
 		t.Fatalf("README example directory %q is inside the module", absoluteDirectory)
 	}
-	module := "module readme-example\n\ngo 1.22\n\nrequire github.com/justusperillieux/terminal v0.0.0\n\nreplace github.com/justusperillieux/terminal => " + strconv.Quote(root) + "\n"
+	module := "module readme-example\n\ngo 1.25\n\nrequire github.com/justusperillieux/terminal v0.0.0\n\nreplace github.com/justusperillieux/terminal => " + strconv.Quote(root) + "\n"
 	if err := os.WriteFile(filepath.Join(directory, "go.mod"), []byte(module), 0o600); err != nil {
 		t.Fatal(err)
 	}
